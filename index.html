@@ -1,0 +1,120 @@
+
+<!DOCTYPE html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Manager Tool - Team V1</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+      :root {
+        --glass-bg: rgba(255, 255, 255, 0.85);
+        --glass-border: rgba(255, 255, 255, 0.5);
+        --primary-indigo: #4f46e5;
+        --primary-crimson: #dc2626;
+        --primary-gold: #fbbf24;
+      }
+      
+      body { 
+        font-family: 'Plus Jakarta Sans', sans-serif; 
+        transition: background-color 0.8s ease-in-out; 
+        overflow-x: clip;
+        background-color: #f8fafc;
+        color: #0f172a;
+      }
+
+      /* Responsive utility */
+      .no-scrollbar::-webkit-scrollbar { display: none; }
+      .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+      
+      .glass-card {
+        background: var(--glass-bg);
+        backdrop-filter: blur(20px);
+        -webkit-backdrop-filter: blur(20px);
+        border: 1px solid var(--glass-border);
+        box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05);
+      }
+
+      @keyframes shimmer {
+        0% { transform: skewX(-45deg) translateX(-150%); }
+        100% { transform: skewX(-45deg) translateX(250%); }
+      }
+      .animate-shimmer {
+        animation: shimmer 2s infinite;
+      }
+
+      @keyframes pageSlide {
+        from { opacity: 0; transform: translateY(10px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+      .page-transition { animation: pageSlide 0.4s ease-out forwards; }
+
+      @keyframes zoomIn {
+        from { opacity: 0; transform: scale(0.95); }
+        to { opacity: 1; transform: scale(1); }
+      }
+      .animate-zoom-in { animation: zoomIn 0.5s cubic-bezier(0.16, 1, 0.3, 1); }
+
+      @keyframes fall { 
+        0% { transform: translateY(-10vh) rotate(0deg); opacity: 0; } 
+        15% { opacity: 0.8; }
+        85% { opacity: 0.8; }
+        100% { transform: translateY(105vh) rotate(360deg); opacity: 0; } 
+      }
+      
+      .snowflake { color: #fff; position: absolute; top: -10%; animation: fall linear infinite; text-shadow: 0 0 8px rgba(255,255,255,0.6); pointer-events: none; z-index: 100; }
+      .petal { position: absolute; top: -10%; border-radius: 150% 0 150% 0; background: linear-gradient(135deg, #ffb7c5, #ff6b81); animation: fall linear infinite; pointer-events: none; z-index: 100; }
+      .sparkle-gold { position: absolute; top: -10%; background: radial-gradient(circle, #fff9c4, #fbc02d); border-radius: 50%; animation: fall linear infinite; pointer-events: none; z-index: 99; }
+
+      /* Hover flip animation */
+      .hover-lift { 
+        transition: transform 0.8s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.8s ease;
+        transform-style: preserve-3d;
+      }
+      .hover-lift:hover { 
+        transform: perspective(2000px) translateY(-8px) rotateY(4deg) rotateX(1deg); 
+        box-shadow: 0 40px 80px -20px rgba(0, 0, 0, 0.15); 
+      }
+      
+      @keyframes shake {
+        0%, 100% { transform: translateX(0); }
+        25% { transform: translateX(-5px); }
+        75% { transform: translateX(5px); }
+      }
+      .animate-shake { animation: shake 0.4s ease-in-out; }
+
+      @keyframes marquee-scroll {
+        0% { transform: translate3d(0, 0, 0); }
+        100% { transform: translate3d(-50%, 0, 0); }
+      }
+      .animate-marquee {
+        display: flex;
+        width: max-content;
+        animation: marquee-scroll 38s linear infinite;
+        will-change: transform;
+      }
+      .animate-marquee:hover,
+      .animate-marquee-paused {
+        animation-play-state: paused;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .animate-marquee {
+          animation: none;
+        }
+      }
+
+      /* Custom Input Styling */
+      input:-webkit-autofill,
+      input:-webkit-autofill:hover, 
+      input:-webkit-autofill:focus {
+        -webkit-box-shadow: 0 0 0px 1000px transparent inset;
+        transition: background-color 5000s ease-in-out 0s;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/index.tsx"></script>
+  </body>
+</html>
