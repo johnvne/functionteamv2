@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useContext } from 'react';
+import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
 import { User, SupplyRequest, SupplyRequestCategory, SupplyRequestStatus } from '../../../types';
 import { Card } from '../ui/Card';
@@ -1119,9 +1120,10 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
       </Card>
 
       {/* Create Request Modal */}
-      {isCreateOpen && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col border border-slate-100 animate-zoom-in overflow-hidden">
+      {isCreateOpen &&
+        createPortal(
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[110] flex items-center justify-center p-4 pt-12 overflow-y-auto animate-fade-in">
+            <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[calc(100dvh-4rem)] flex flex-col border border-slate-100 animate-zoom-in overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">
@@ -1460,13 +1462,16 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
               </div>
             </form>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
 
       {/* Admin Edit Modal */}
-      {editingReq && isAdmin && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[115] flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full border border-slate-100 overflow-hidden animate-zoom-in">
+      {editingReq &&
+        isAdmin &&
+        createPortal(
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[115] flex items-center justify-center p-4 pt-12 overflow-y-auto animate-fade-in">
+            <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[calc(100dvh-4rem)] overflow-y-auto border border-slate-100 animate-zoom-in">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">Chỉnh sửa thông tin đề nghị</h3>
@@ -1581,13 +1586,16 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
               </div>
             </form>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
 
       {/* Admin Cleanup Old History Modal */}
-      {isCleanupOpen && isAdmin && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[115] flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full border border-slate-100 overflow-hidden animate-zoom-in">
+      {isCleanupOpen &&
+        isAdmin &&
+        createPortal(
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[115] flex items-center justify-center p-4 pt-12 overflow-y-auto animate-fade-in">
+            <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full max-h-[calc(100dvh-4rem)] overflow-y-auto border border-slate-100 animate-zoom-in">
             <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-rose-50 text-rose-600">
@@ -1685,8 +1693,9 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 };
