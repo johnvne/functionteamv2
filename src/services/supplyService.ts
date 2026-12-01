@@ -9,30 +9,47 @@ const LOCAL_CACHE_KEY = 'v1_supply_requests_cache';
 export const UNIFORM_DEADLINE_DAY = 13; // Trước ngày 13 hàng tháng (ngày 1 - 12)
 export const STATIONERY_DEADLINE_DAY = 20; // Trước ngày 20 hàng tháng (ngày 1 - 19)
 
+export const REGULATION_DOC_IMAGE = '/assets/aistudio/image_9a628ef4.png';
+
 export const UNIFORM_ITEMS = [
   {
     id: 'slippers',
     name: 'Dép',
-    subtitle: 'Dép phòng sạch / Bảo hộ',
+    officialName: 'Dép chống tĩnh điện',
+    subtitle: 'CNV các công đoạn sử dụng',
     unit: 'Đôi',
     sizes: ['35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45'],
     defaultSize: '39',
+    depreciation: '1 năm',
+    price: 32000,
+    quota: '1 đôi/người',
+    imageUrl: '/assets/aistudio/image_57a80eb6.png',
   },
   {
     id: 'cleanroom_shirt',
     name: 'Áo phòng sạch',
-    subtitle: 'Đồng phục phòng sạch tiêu chuẩn',
+    officialName: 'Bộ quần áo rời (Phòng sạch)',
+    subtitle: 'Sản xuất, Kỹ thuật, QA, Kho SMT',
     unit: 'Áo',
     sizes: ['S', 'M', 'L', 'XL', '2XL', '3XL'],
     defaultSize: 'L',
+    depreciation: '2 năm',
+    price: 125000,
+    quota: '2 bộ/người',
+    imageUrl: '/assets/aistudio/image_669b6674.png',
   },
   {
     id: 'green_gile',
     name: 'Áo gile xanh',
-    subtitle: 'Áo gile kỹ thuật màu xanh',
+    officialName: 'Áo gile văn phòng',
+    subtitle: 'CNV khu vực văn phòng',
     unit: 'Áo',
     sizes: ['S', 'M', 'L', 'XL', '2XL', '3XL'],
     defaultSize: 'L',
+    depreciation: '6 tháng',
+    price: 180000,
+    quota: '2 cái/người',
+    imageUrl: '/assets/aistudio/image_b7609792.png',
   },
 ] as const;
 

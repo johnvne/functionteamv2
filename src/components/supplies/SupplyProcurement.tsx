@@ -10,6 +10,7 @@ import {
   supplyService,
   UNIFORM_ITEMS,
   STATIONERY_SUGGESTIONS,
+  REGULATION_DOC_IMAGE,
   getScheduleWindowInfo,
   formatMonthLabel,
 } from '../../services/supplyService';
@@ -31,6 +32,10 @@ import {
   Pencil,
   UserCheck,
   ShoppingBag,
+  BookOpen,
+  ZoomIn,
+  FileText,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface SupplyProcurementProps {
@@ -44,7 +49,7 @@ interface DraftLineItem {
   unit: string;
 }
 
-type MainTab = 'vpp' | 'uniform';
+type MainTab = 'vpp' | 'uniform' | 'policy';
 
 const ITEMS_PER_PAGE = 12;
 
@@ -125,13 +130,21 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
   const [cleanupCategory, setCleanupCategory] = useState<'all' | 'vpp' | 'uniform'>('all');
   const [isCleaning, setIsCleaning] = useState(false);
 
+  // Image Lightbox state
+  const [previewImage, setPreviewImage] = useState<{
+    url: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+
   const showToast = (message: string, type: 'success' | 'error' = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
   };
 
   // Create Modal Handlers
-  const openCreateModal = (defaultCat?: SupplyRequestCategory) => {
+  const openCreateModal = (defaultCat?: SupplyRequestCategory, presetUniformId?: string) => {
     const cat = defaultCat || (mainTab === 'uniform' ? 'uniform' : 'stationery');
     const schedule = cat === 'uniform' ? uniformSchedule : stationerySchedule;
     setModalCategory(cat);
@@ -140,9 +153,11 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
     setAutoApproveByAdmin(isAdmin);
     setReason('');
 
-    const firstUniform = UNIFORM_ITEMS[0];
-    setSelectedUniformId(firstUniform.id);
-    setUniformSize(firstUniform.defaultSize);
+    const presetUniform =
+      (presetUniformId ? UNIFORM_ITEMS.find((u) => u.id === presetUniformId) : undefined) ||
+      UNIFORM_ITEMS[0];
+    setSelectedUniformId(presetUniform.id);
+    setUniformSize(presetUniform.defaultSize);
     setUniformQty(1);
     setDraftItems([
       {
@@ -698,7 +713,7 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
       <Card noPadding className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
         {/* Top Workspace Tabs + Summary */}
         <div className="px-5 pt-4 pb-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="inline-flex bg-slate-100 p-1 rounded-xl self-start">
+          <div className="flex items-center bg-slate-100 p-1 rounded-xl self-start max-w-full overflow-x-auto">
             <button
               onClick={() => {
                 setMainTab('vpp');
@@ -721,132 +736,440 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
             >
               {isAdmin ? `Lịch sử Đồng phục (${tabCounts.uniform})` : `Đồng phục của tôi (${tabCounts.uniform})`}
             </button>
-          </div>
-
-          <div className="text-xs text-slate-500 flex items-center gap-2 tabular-nums">
-            <span>
-              Hiển thị <strong className="text-slate-800">{summaryCounts.total}</strong> mục
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Chờ duyệt <strong className="text-amber-700">{summaryCounts.pending}</strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Đã duyệt <strong className="text-indigo-700">{summaryCounts.approved}</strong>
-            </span>
-          </div>
-        </div>
-
-        {/* Compact Single-Row Filter Bar */}
-        <div className="px-5 py-3.5 bg-slate-50/60 border-b border-slate-100 flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => {
-                setSearchTerm(e.target.value);
-                setCurrentPage(1);
-              }}
-              placeholder={
-                mainTab === 'uniform'
-                  ? 'Tìm Dép, Áo phòng sạch, Áo gile, nhân viên...'
-                  : 'Tìm vật phẩm VPP, thiết bị, người đề nghị...'
-              }
-              className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-indigo-400"
-            />
-          </div>
-
-          {mainTab === 'vpp' && (
-            <div className="relative">
-              <select
-                value={vppSubFilter}
-                onChange={(e) => {
-                  setVppSubFilter(e.target.value as any);
-                  setCurrentPage(1);
-                }}
-                className="pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none appearance-none cursor-pointer"
-              >
-                <option value="all">VPP & Thiết bị</option>
-                <option value="stationery">Chỉ Văn phòng phẩm</option>
-                <option value="equipment">Chỉ Thiết bị</option>
-              </select>
-              <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
-            </div>
-          )}
-
-          <div className="relative">
-            <select
-              value={filterStatus}
-              onChange={(e) => {
-                setFilterStatus(e.target.value as any);
-                setCurrentPage(1);
-              }}
-              className="pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none appearance-none cursor-pointer"
-            >
-              <option value="all">Mọi trạng thái</option>
-              <option value="pending">Chờ duyệt</option>
-              <option value="approved">Đã duyệt</option>
-              <option value="completed">Đã cấp / Mua</option>
-              <option value="rejected">Từ chối</option>
-            </select>
-            <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
-          </div>
-
-          <div className="relative">
-            <select
-              value={filterMonth}
-              onChange={(e) => {
-                setFilterMonth(e.target.value);
-                setCurrentPage(1);
-              }}
-              className="pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none appearance-none cursor-pointer"
-            >
-              <option value="all">Tất cả các kỳ</option>
-              {availableMonths.map((mk) => (
-                <option key={mk} value={mk}>
-                  {formatMonthLabel(mk)}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
-          </div>
-
-          {(mainTab === 'vpp' || isAdmin) && (
             <button
-              type="button"
               onClick={() => {
-                setOnlyMine((v) => !v);
+                setMainTab('policy');
                 setCurrentPage(1);
               }}
-              className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
-                onlyMine
-                  ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
-                  : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
+              className={`px-4 py-2 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                mainTab === 'policy' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Chỉ của tôi
+              <BookOpen className="w-3.5 h-3.5" />
+              Quy định & Bảng giá
             </button>
-          )}
+          </div>
 
-          <button
-            type="button"
-            onClick={() => refetchSupplies()}
-            className="p-2 rounded-xl bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 transition-colors"
-            title="Làm mới"
-          >
-            {isRefreshing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-          </button>
+          {mainTab === 'policy' ? (
+            <div className="text-xs text-slate-500 flex items-center gap-2 tabular-nums">
+              <span>Số 01112024/TB-SNPVN</span>
+              <span aria-hidden="true">·</span>
+              <span>Áp dụng từ 01/11/2024</span>
+            </div>
+          ) : (
+            <div className="text-xs text-slate-500 flex items-center gap-2 tabular-nums">
+              <span>
+                Hiển thị <strong className="text-slate-800">{summaryCounts.total}</strong> mục
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Chờ duyệt <strong className="text-amber-700">{summaryCounts.pending}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Đã duyệt <strong className="text-indigo-700">{summaryCounts.approved}</strong>
+              </span>
+            </div>
+          )}
         </div>
 
-        {/* Data List */}
-        {loading ? (
-          <div className="py-16 text-center flex flex-col items-center gap-3">
-            <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
-            <p className="text-xs font-medium text-slate-400">Đang tải dữ liệu...</p>
+        {mainTab === 'policy' ? (
+          <div>
+            {/* Section 1: Uniform Price, Depreciation & Quota Table */}
+            <div className="p-5 sm:p-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    Bảng giá, Thời gian khấu hao & Định mức Đồng phục
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Phụ lục định mức cấp phát · Nhấn vào ảnh minh họa để phóng to
+                  </p>
+                </div>
+                <span className="text-xs font-medium text-slate-500 tabular-nums">Đơn vị tính: VNĐ</span>
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto border border-slate-200/80 rounded-xl">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200/80 text-[11px] font-bold text-slate-500 bg-slate-50/70">
+                      <th className="py-3 px-4">Ảnh mẫu</th>
+                      <th className="py-3 px-4">Loại đồng phục</th>
+                      <th className="py-3 px-4">Đối tượng áp dụng</th>
+                      <th className="py-3 px-4">Thời gian khấu hao</th>
+                      <th className="py-3 px-4 text-right">Đơn giá</th>
+                      <th className="py-3 px-4">Định mức</th>
+                      <th className="py-3 px-4 text-right">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {UNIFORM_ITEMS.map((item) => {
+                      const imgBroken = failedImages[item.imageUrl];
+                      return (
+                        <tr key={item.id} className="hover:bg-slate-50/60 transition-colors">
+                          <td className="py-3 px-4">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewImage({
+                                  url: item.imageUrl,
+                                  title: item.officialName,
+                                  subtitle: `${item.subtitle} · Khấu hao ${item.depreciation} · ${item.price.toLocaleString('vi-VN')} VNĐ · Định mức ${item.quota}`,
+                                })
+                              }
+                              className="group relative w-20 h-12 rounded-lg border border-slate-200 bg-white overflow-hidden flex items-center justify-center hover:border-indigo-400 transition-colors"
+                              title="Nhấn để phóng to ảnh"
+                            >
+                              {!imgBroken ? (
+                                <img
+                                  src={item.imageUrl}
+                                  alt={item.officialName}
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setFailedImages((prev) => ({ ...prev, [item.imageUrl]: true }))
+                                  }
+                                  className="w-full h-full object-contain"
+                                />
+                              ) : (
+                                <FileText className="w-4 h-4 text-slate-400" />
+                              )}
+                              <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/20 flex items-center justify-center transition-colors">
+                                <ZoomIn className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow" />
+                              </span>
+                            </button>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900">{item.officialName}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                              {item.name} · Size {item.sizes[0]}–{item.sizes[item.sizes.length - 1]}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-slate-700">{item.subtitle}</td>
+                          <td className="py-3 px-4 font-semibold text-slate-800 tabular-nums">
+                            {item.depreciation}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
+                            {item.price.toLocaleString('vi-VN')} đ
+                          </td>
+                          <td className="py-3 px-4 font-medium text-slate-700 tabular-nums whitespace-nowrap">
+                            {item.quota}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openCreateModal('uniform', item.id)}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200/80 text-[11px] font-bold transition-colors"
+                            >
+                              Đăng ký đổi
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Uniform Price Rows */}
+              <div className="md:hidden divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden">
+                {UNIFORM_ITEMS.map((item) => {
+                  const imgBroken = failedImages[item.imageUrl];
+                  return (
+                    <div key={item.id} className="p-4 flex gap-3.5 items-start bg-white">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewImage({
+                            url: item.imageUrl,
+                            title: item.officialName,
+                            subtitle: `${item.subtitle} · Khấu hao ${item.depreciation} · ${item.price.toLocaleString('vi-VN')} VNĐ · Định mức ${item.quota}`,
+                          })
+                        }
+                        className="w-20 h-16 rounded-lg border border-slate-200 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center relative"
+                      >
+                        {!imgBroken ? (
+                          <img
+                            src={item.imageUrl}
+                            alt={item.officialName}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setFailedImages((prev) => ({ ...prev, [item.imageUrl]: true }))
+                            }
+                            className="w-full h-full object-contain"
+                          />
+                        ) : (
+                          <FileText className="w-5 h-5 text-slate-400" />
+                        )}
+                      </button>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="font-bold text-xs text-slate-900">{item.officialName}</div>
+                          <div className="font-mono tabular-nums text-xs font-extrabold text-indigo-700 shrink-0">
+                            {item.price.toLocaleString('vi-VN')} đ
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">{item.subtitle}</p>
+                        <div className="text-[11px] text-slate-600 mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+                          <span>Khấu hao: {item.depreciation}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>Định mức: {item.quota}</span>
+                        </div>
+                        <div className="mt-2.5">
+                          <button
+                            type="button"
+                            onClick={() => openCreateModal('uniform', item.id)}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200/80 text-[11px] font-bold"
+                          >
+                            Đăng ký đổi
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Section 2: Official Regulation Document & Summary */}
+            <div className="border-t border-slate-100 p-5 sm:p-6 bg-slate-50/40">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* Document Image Preview */}
+                <div className="lg:col-span-5">
+                  <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewImage({
+                          url: REGULATION_DOC_IMAGE,
+                          title: 'Quy định cấp phát và bồi thường đồng phục',
+                          subtitle: 'Công ty CP Synopex Việt Nam · Số 01112024/TB-SNPVN (01/11/2024)',
+                        })
+                      }
+                      className="group relative block w-full bg-slate-50 text-left"
+                    >
+                      {!failedImages[REGULATION_DOC_IMAGE] ? (
+                        <img
+                          src={REGULATION_DOC_IMAGE}
+                          alt="Văn bản quy định cấp phát và bồi thường đồng phục 01112024/TB-SNPVN"
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedImages((prev) => ({ ...prev, [REGULATION_DOC_IMAGE]: true }))
+                          }
+                          className="w-full h-auto max-h-[440px] object-contain mx-auto"
+                        />
+                      ) : (
+                        <div className="py-20 text-center text-slate-400 text-xs flex flex-col items-center gap-2">
+                          <FileText className="w-8 h-8" />
+                          <span>Không tải được ảnh văn bản</span>
+                        </div>
+                      )}
+                      <div className="px-4 py-2.5 bg-white border-t border-slate-200/80 flex items-center justify-between text-xs font-semibold text-indigo-700 group-hover:bg-indigo-50/50 transition-colors">
+                        <span>Văn bản gốc số 01112024/TB-SNPVN</span>
+                        <span className="inline-flex items-center gap-1">
+                          <ZoomIn className="w-3.5 h-3.5" />
+                          Phóng to
+                        </span>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Structured Key Points */}
+                <div className="lg:col-span-7 space-y-4">
+                  <div>
+                    <div className="flex items-center gap-2 text-slate-900">
+                      <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <h3 className="text-sm font-extrabold">
+                        Quy định cấp phát, bồi thường đồng phục & Thời hạn VPP
+                      </h3>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Bộ phận Hành chính · Áp dụng cho toàn thể CBCNV Synopex Việt Nam từ 01/11/2024
+                    </p>
+                  </div>
+
+                  <div className="bg-white border border-slate-200/80 rounded-xl divide-y divide-slate-100 text-xs text-slate-700">
+                    <div className="p-4 space-y-1.5">
+                      <h4 className="font-bold text-slate-900">1. Quy định cấp phát đồng phục</h4>
+                      <ul className="space-y-1 text-slate-600 list-disc pl-4">
+                        <li>
+                          NLĐ khi vào công ty được cấp mới toàn bộ đồng phục theo định mức bộ phận.
+                        </li>
+                        <li>
+                          Nghỉ việc trước khi hết thời gian khấu hao mà không trả lại sẽ bị{' '}
+                          <strong className="text-slate-800">trừ % khấu hao còn lại theo ngày</strong>. Làm việc quá thời gian khấu hao sẽ không bị trừ tiền.
+                        </li>
+                        <li>
+                          Riêng <strong className="text-slate-800">áo gile văn phòng</strong>: làm dưới 6 tháng nghỉ việc vẫn trừ khấu hao còn lại kể cả khi trả áo; cấp mới 1 chiếc/người vào tháng 9 hàng năm.
+                        </li>
+                      </ul>
+                    </div>
+
+                    <div className="p-4 space-y-1.5">
+                      <h4 className="font-bold text-slate-900">
+                        2. Quy định đổi / cấp mới trong quá trình làm việc
+                      </h4>
+                      <ul className="space-y-1 text-slate-600 list-disc pl-4">
+                        <li>
+                          Thời gian khấu hao tính từ ngày được cấp đồng phục mới gần nhất.
+                        </li>
+                        <li>
+                          Đồng phục rách/hỏng <strong className="text-slate-800">chưa hết khấu hao</strong> được đổi sang đồ tái sử dụng (miễn phí).
+                        </li>
+                        <li>
+                          Đồng phục đã sử dụng <strong className="text-slate-800">hết thời gian khấu hao</strong> được cấp phát đồng phục mới.
+                        </li>
+                      </ul>
+                    </div>
+
+                    <div className="p-4 space-y-1.5">
+                      <h4 className="font-bold text-slate-900">
+                        3. Thời gian chốt đăng ký VPP & Đồng phục hàng tháng
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/70">
+                          <div className="font-bold text-slate-900">Đồng phục & Dép</div>
+                          <div className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                            Đăng ký trước ngày <strong className="text-indigo-700">13</strong> hàng tháng (từ mùng 01–12)
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/70">
+                          <div className="font-bold text-slate-900">Văn phòng phẩm & Thiết bị</div>
+                          <div className="text-[11px] text-slate-600 mt-0.5 tabular-nums">
+                            Đề nghị trước ngày <strong className="text-indigo-700">20</strong> hàng tháng (từ mùng 01–19)
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Mandatory Signature & Return Reminder */}
+                  <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-950">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="font-bold">Lưu ý bắt buộc khi làm thủ tục đổi đồng phục:</div>
+                      <p className="text-amber-900 leading-relaxed">
+                        Tất cả các trường hợp cấp đổi phải làm <strong>giấy xác nhận có đầy đủ chữ ký của quản lý người Việt Nam và quản lý người Hàn Quốc</strong>, đồng thời <strong>gửi lại đồng phục cũ cho phòng Hành chính</strong>.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
-        ) : paginatedRequests.length === 0 ? (
+        ) : (
+          <>
+            {/* Compact Single-Row Filter Bar */}
+            <div className="px-5 py-3.5 bg-slate-50/60 border-b border-slate-100 flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  placeholder={
+                    mainTab === 'uniform'
+                      ? 'Tìm Dép, Áo phòng sạch, Áo gile, nhân viên...'
+                      : 'Tìm vật phẩm VPP, thiết bị, người đề nghị...'
+                  }
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-indigo-400"
+                />
+              </div>
+
+              {mainTab === 'vpp' && (
+                <div className="relative">
+                  <select
+                    value={vppSubFilter}
+                    onChange={(e) => {
+                      setVppSubFilter(e.target.value as any);
+                      setCurrentPage(1);
+                    }}
+                    className="pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none appearance-none cursor-pointer"
+                  >
+                    <option value="all">VPP & Thiết bị</option>
+                    <option value="stationery">Chỉ Văn phòng phẩm</option>
+                    <option value="equipment">Chỉ Thiết bị</option>
+                  </select>
+                  <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
+                </div>
+              )}
+
+              <div className="relative">
+                <select
+                  value={filterStatus}
+                  onChange={(e) => {
+                    setFilterStatus(e.target.value as any);
+                    setCurrentPage(1);
+                  }}
+                  className="pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none appearance-none cursor-pointer"
+                >
+                  <option value="all">Mọi trạng thái</option>
+                  <option value="pending">Chờ duyệt</option>
+                  <option value="approved">Đã duyệt</option>
+                  <option value="completed">Đã cấp / Mua</option>
+                  <option value="rejected">Từ chối</option>
+                </select>
+                <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
+              </div>
+
+              <div className="relative">
+                <select
+                  value={filterMonth}
+                  onChange={(e) => {
+                    setFilterMonth(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  className="pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none appearance-none cursor-pointer"
+                >
+                  <option value="all">Tất cả các kỳ</option>
+                  {availableMonths.map((mk) => (
+                    <option key={mk} value={mk}>
+                      {formatMonthLabel(mk)}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
+              </div>
+
+              {(mainTab === 'vpp' || isAdmin) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlyMine((v) => !v);
+                    setCurrentPage(1);
+                  }}
+                  className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+                    onlyMine
+                      ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                      : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Chỉ của tôi
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => refetchSupplies()}
+                className="p-2 rounded-xl bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 transition-colors"
+                title="Làm mới"
+              >
+                {isRefreshing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+              </button>
+            </div>
+
+            {/* Data List */}
+            {loading ? (
+              <div className="py-16 text-center flex flex-col items-center gap-3">
+                <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
+                <p className="text-xs font-medium text-slate-400">Đang tải dữ liệu...</p>
+              </div>
+            ) : paginatedRequests.length === 0 ? (
           <div className="py-16 px-6 text-center space-y-3">
             <div className="w-12 h-12 bg-slate-100 rounded-2xl flex items-center justify-center mx-auto text-slate-400">
               <ShoppingBag className="w-6 h-6" />
@@ -1117,6 +1440,8 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
             </div>
           </>
         )}
+          </>
+        )}
       </Card>
 
       {/* Create Request Modal */}
@@ -1278,23 +1603,59 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
               {modalCategory === 'uniform' ? (
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-2">Chọn loại đồng phục</label>
-                    <div className="grid grid-cols-3 gap-2.5">
-                      {UNIFORM_ITEMS.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => handleSelectUniformItem(item.id)}
-                          className={`p-3 rounded-xl border-2 text-left transition-all ${
-                            selectedUniformId === item.id
-                              ? 'border-indigo-600 bg-indigo-50/70'
-                              : 'border-slate-200 bg-white hover:border-slate-300'
-                          }`}
-                        >
-                          <div className="text-xs font-extrabold text-slate-900">{item.name}</div>
-                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">{item.subtitle}</div>
-                        </button>
-                      ))}
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="block text-xs font-bold text-slate-700">Chọn loại đồng phục</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsCreateOpen(false);
+                          setMainTab('policy');
+                        }}
+                        className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        Xem quy định & bảng giá
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {UNIFORM_ITEMS.map((item) => {
+                        const imgBroken = failedImages[item.imageUrl];
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleSelectUniformItem(item.id)}
+                            className={`p-3 rounded-xl border-2 text-left transition-all flex items-center sm:items-start gap-2.5 ${
+                              selectedUniformId === item.id
+                                ? 'border-indigo-600 bg-indigo-50/70'
+                                : 'border-slate-200 bg-white hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="w-10 h-10 rounded-lg border border-slate-200 bg-white overflow-hidden shrink-0 flex items-center justify-center">
+                              {!imgBroken ? (
+                                <img
+                                  src={item.imageUrl}
+                                  alt={item.name}
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setFailedImages((prev) => ({ ...prev, [item.imageUrl]: true }))
+                                  }
+                                  className="w-full h-full object-contain"
+                                />
+                              ) : (
+                                <FileText className="w-4 h-4 text-slate-400" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-extrabold text-slate-900 truncate">{item.name}</div>
+                              <div className="text-[11px] font-semibold text-indigo-700 tabular-nums mt-0.5">
+                                {item.price.toLocaleString('vi-VN')}đ · KH {item.depreciation}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5 truncate">{item.subtitle}</div>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -1325,6 +1686,16 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
                         onChange={(e) => setUniformQty(Math.max(1, Number(e.target.value) || 1))}
                         className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold font-mono tabular-nums text-slate-900 outline-none"
                       />
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600 space-y-1">
+                    <div className="font-semibold text-slate-800 tabular-nums">
+                      Đơn giá tham chiếu: {activeUniformItem.price.toLocaleString('vi-VN')} VNĐ · Khấu hao:{' '}
+                      {activeUniformItem.depreciation} · Định mức: {activeUniformItem.quota}
+                    </div>
+                    <div>
+                      Lưu ý: Cần giấy xác nhận đủ chữ ký quản lý VN & HQ và gửi lại đồng phục cũ cho phòng HC khi đổi.
                     </div>
                   </div>
                 </div>
@@ -1694,6 +2065,57 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
             </div>
           </div>
         </div>,
+          document.body
+        )}
+
+      {/* Document & Uniform Image Lightbox Portal */}
+      {previewImage &&
+        createPortal(
+          <div
+            onClick={() => setPreviewImage(null)}
+            className="fixed inset-0 bg-slate-900/75 backdrop-blur-sm z-[125] flex items-center justify-center p-4 pt-12 overflow-y-auto animate-fade-in"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[calc(100dvh-4rem)] flex flex-col border border-slate-200 overflow-hidden animate-zoom-in"
+            >
+              <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-slate-900 truncate">{previewImage.title}</h3>
+                  {previewImage.subtitle && (
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">{previewImage.subtitle}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(null)}
+                  className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 shrink-0"
+                  aria-label="Đóng xem ảnh"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-6 bg-slate-50 overflow-auto flex items-center justify-center">
+                {!failedImages[previewImage.url] ? (
+                  <img
+                    src={previewImage.url}
+                    alt={previewImage.title}
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      setFailedImages((prev) => ({ ...prev, [previewImage.url]: true }))
+                    }
+                    className="max-h-[75dvh] w-auto max-w-full object-contain rounded-lg border border-slate-200 bg-white"
+                  />
+                ) : (
+                  <div className="py-16 text-center text-slate-400 text-xs flex flex-col items-center gap-2">
+                    <FileText className="w-10 h-10" />
+                    <span>Không thể hiển thị hình ảnh này.</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
           document.body
         )}
     </div>
