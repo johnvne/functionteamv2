@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useContext } from 'react';
-import { Megaphone, CalendarClock, Shirt, PenLine, Pause, Play, Sparkles } from 'lucide-react';
+import { Megaphone, CalendarClock, Shirt, PenLine, Pause, Play, Sparkles, Snowflake } from 'lucide-react';
 import { User } from '../../../types';
 import { ThemeContext } from '../../../App';
 import {
@@ -30,6 +30,7 @@ const formatShortDate = (dateStr: string): string => {
 export const TopAnnouncementBar: React.FC<TopAnnouncementBarProps> = ({ user, onNavigate }) => {
   const { theme } = useContext(ThemeContext);
   const isTet = theme === 'tet';
+  const isNoel = theme === 'noel';
   const [isPaused, setIsPaused] = useState(false);
 
   const { data: groupsData } = useDutyGroupsQuery();
@@ -130,12 +131,16 @@ export const TopAnnouncementBar: React.FC<TopAnnouncementBarProps> = ({ user, on
 
   const barThemeClass = isTodayMyDuty
     ? 'bg-gradient-to-r from-rose-950 via-slate-900 to-rose-950 border-b border-rose-500/40'
+    : isNoel
+    ? 'bg-gradient-to-r from-[#091e32] via-[#0e3a2f] to-[#091e32] border-b border-sky-300/25'
     : isTet
     ? 'bg-gradient-to-r from-red-950 via-red-900 to-red-950 border-b border-amber-400/30'
     : 'bg-slate-900 border-b border-indigo-500/30';
 
   const badgeClass = isTodayMyDuty
     ? 'bg-rose-600 text-white'
+    : isNoel
+    ? 'bg-red-600 text-white'
     : isTet
     ? 'bg-amber-400 text-red-950'
     : 'bg-amber-400 text-slate-950';
@@ -155,8 +160,8 @@ export const TopAnnouncementBar: React.FC<TopAnnouncementBarProps> = ({ user, on
             <span className={`${item.highlight} group-hover:underline underline-offset-2`}>
               {item.text}
             </span>
-            <span className="text-white/25 pl-4 select-none" aria-hidden="true">
-              •
+            <span className="text-sky-200/35 pl-4 select-none" aria-hidden="true">
+              {isNoel ? '❄' : '•'}
             </span>
           </button>
         );
@@ -174,7 +179,7 @@ export const TopAnnouncementBar: React.FC<TopAnnouncementBarProps> = ({ user, on
       <div
         className={`h-full px-3 md:px-4 flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide uppercase shrink-0 z-10 shadow-md ${badgeClass}`}
       >
-        <Megaphone className="w-3.5 h-3.5 shrink-0" />
+        {isNoel ? <Snowflake className="w-3.5 h-3.5 shrink-0" /> : <Megaphone className="w-3.5 h-3.5 shrink-0" />}
         <span>Chú ý</span>
       </div>
 

@@ -26,11 +26,13 @@ interface ThemeContextType {
   theme: ThemeType;
   setTheme: (t: ThemeType) => void;
 }
-export const ThemeContext = createContext<ThemeContextType>({ theme: 'default', setTheme: () => {} });
+export const ThemeContext = createContext<ThemeContextType>({ theme: 'noel', setTheme: () => {} });
 
-const SeasonalEffects = () => {
+const THEME_STORAGE_KEY = 'v1_app_theme_v2';
+
+const SeasonalEffects: React.FC<{ isDarkSurface?: boolean }> = ({ isDarkSurface = false }) => {
   const { theme } = useContext(ThemeContext);
-  const [particles, setParticles] = useState<{ id: number; left: number; duration: number; size: number; delay: number; opacity: number; type: 'petal' | 'sparkle' | 'snow' }[]>([]);
+  const [particles, setParticles] = useState<{ id: number; left: number; duration: number; size: number; delay: number; opacity: number; glyph: string; type: 'petal' | 'sparkle' | 'snow' }[]>([]);
 
   useEffect(() => {
     if (theme === 'default') {
@@ -38,14 +40,17 @@ const SeasonalEffects = () => {
       return;
     }
 
+    const snowGlyphs = ['❄', '❅', '❆', '•'];
+
     // Tạo các hạt ban đầu
-    const initialParticles = Array.from({ length: 30 }).map((_, i) => ({
+    const initialParticles = Array.from({ length: 34 }).map(() => ({
       id: Math.random(),
       left: Math.random() * 100,
-      duration: Math.random() * 10 + 8,
-      size: theme === 'noel' ? Math.random() * 15 + 10 : Math.random() * 12 + 10,
+      duration: theme === 'noel' ? Math.random() * 10 + 9 : Math.random() * 10 + 8,
+      size: theme === 'noel' ? Math.random() * 12 + 9 : Math.random() * 12 + 10,
       delay: Math.random() * -20,
-      opacity: Math.random() * 0.5 + 0.3,
+      opacity: theme === 'noel' ? Math.random() * 0.45 + 0.35 : Math.random() * 0.5 + 0.3,
+      glyph: snowGlyphs[Math.floor(Math.random() * snowGlyphs.length)],
       type: theme === 'noel' ? 'snow' : (Math.random() > 0.4 ? 'petal' : 'sparkle') as any
     }));
     setParticles(initialParticles);
@@ -55,17 +60,18 @@ const SeasonalEffects = () => {
         const newParticle = {
           id: Date.now() + Math.random(),
           left: Math.random() * 100,
-          duration: Math.random() * 10 + 8,
-          size: theme === 'noel' ? Math.random() * 15 + 10 : Math.random() * 12 + 10,
+          duration: theme === 'noel' ? Math.random() * 10 + 9 : Math.random() * 10 + 8,
+          size: theme === 'noel' ? Math.random() * 12 + 9 : Math.random() * 12 + 10,
           delay: 0,
-          opacity: Math.random() * 0.5 + 0.3,
+          opacity: theme === 'noel' ? Math.random() * 0.45 + 0.35 : Math.random() * 0.5 + 0.3,
+          glyph: snowGlyphs[Math.floor(Math.random() * snowGlyphs.length)],
           type: theme === 'noel' ? 'snow' : (Math.random() > 0.4 ? 'petal' : 'sparkle') as any
         };
         const next = [...prev, newParticle];
-        if (next.length > 50) next.shift(); 
+        if (next.length > 48) next.shift(); 
         return next;
       });
-    }, 1500);
+    }, 1600);
 
     return () => clearInterval(interval);
   }, [theme]);
@@ -77,7 +83,11 @@ const SeasonalEffects = () => {
       {particles.map(p => (
         <div
           key={p.id}
-          className={p.type === 'snow' ? 'snowflake' : (p.type === 'petal' ? 'petal' : 'sparkle-gold')}
+          className={
+            p.type === 'snow'
+              ? `snowflake ${isDarkSurface ? 'snowflake-light' : ''}`
+              : (p.type === 'petal' ? 'petal' : 'sparkle-gold')
+          }
           style={{
             left: `${p.left}vw`,
             animationDuration: `${p.duration}s`,
@@ -88,7 +98,7 @@ const SeasonalEffects = () => {
             height: p.type !== 'snow' ? (p.type === 'sparkle' ? `${p.size / 3}px` : `${p.size * 1.2}px`) : undefined,
           } as any}
         >
-          {p.type === 'snow' ? '❄' : null}
+          {p.type === 'snow' ? p.glyph : null}
         </div>
       ))}
     </div>
@@ -139,7 +149,15 @@ const MainLayout: React.FC<{ children: React.ReactNode; user: User; onLogout: ()
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 relative pt-9">
+    <div
+      className={`min-h-screen relative pt-9 transition-colors duration-700 ${
+        theme === 'noel'
+          ? 'bg-gradient-to-b from-[#eaf3fb] via-[#f4f8fc] to-[#ebf2f8]'
+          : theme === 'tet'
+          ? 'bg-[#fff9f7]'
+          : 'bg-slate-50'
+      }`}
+    >
       <TopAnnouncementBar user={user} onNavigate={(path) => (window.location.hash = path)} />
 
       <div className="flex min-h-[calc(100vh-2.25rem)] transition-all duration-1000 relative">
@@ -178,16 +196,32 @@ const MainLayout: React.FC<{ children: React.ReactNode; user: User; onLogout: ()
         {!showAiChat ? (
           <button 
             onClick={() => setShowAiChat(true)}
-            className={`w-14 h-14 rounded-2xl shadow-2xl flex items-center justify-center text-white transition-all transform hover:scale-110 active:scale-95 border-2 border-white/50 ${theme === 'tet' ? 'bg-gradient-to-tr from-red-600 to-amber-500' : 'bg-gradient-to-tr from-indigo-600 to-violet-500'}`}
+            className={`w-14 h-14 rounded-2xl shadow-2xl flex items-center justify-center text-white transition-all transform hover:scale-110 active:scale-95 border-2 border-white/60 ${
+              theme === 'noel'
+                ? 'bg-gradient-to-tr from-[#0f4c3a] via-[#14634b] to-[#b91c1c]'
+                : theme === 'tet'
+                ? 'bg-gradient-to-tr from-red-600 to-amber-500'
+                : 'bg-gradient-to-tr from-indigo-600 to-violet-500'
+            }`}
           >
-            <Bot className="w-7 h-7" />
+            {theme === 'noel' ? <Snowflake className="w-7 h-7" /> : <Bot className="w-7 h-7" />}
           </button>
         ) : (
           <div className="bg-white/95 backdrop-blur-2xl rounded-[2.5rem] shadow-[0_32px_64px_-16px_rgba(0,0,0,0.2)] w-[calc(100vw-2rem)] sm:w-[380px] flex flex-col border border-white overflow-hidden animate-zoom-in origin-bottom-right">
-            <div className={`p-5 flex justify-between items-center text-white ${theme === 'tet' ? 'bg-gradient-to-r from-red-600 to-orange-500' : 'bg-gradient-to-r from-indigo-600 to-violet-600'}`}>
+            <div className={`p-5 flex justify-between items-center text-white ${
+              theme === 'noel'
+                ? 'bg-gradient-to-r from-[#0b2942] via-[#0f4c3a] to-[#991b1b]'
+                : theme === 'tet'
+                ? 'bg-gradient-to-r from-red-600 to-orange-500'
+                : 'bg-gradient-to-r from-indigo-600 to-violet-600'
+            }`}>
               <div className="flex items-center gap-3">
-                <div className="p-1.5 bg-white/20 rounded-lg"><Bot className="w-4 h-4" /></div>
-                <span className="font-bold text-xs uppercase tracking-wider">{theme === 'tet' ? 'Trợ lý Tết' : 'Trợ lý AI'}</span>
+                <div className="p-1.5 bg-white/20 rounded-lg">
+                  {theme === 'noel' ? <Snowflake className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
+                </div>
+                <span className="font-bold text-xs uppercase tracking-wider">
+                  {theme === 'noel' ? 'Trợ lý Noel' : theme === 'tet' ? 'Trợ lý Tết' : 'Trợ lý AI'}
+                </span>
               </div>
               <button onClick={() => setShowAiChat(false)} className="hover:bg-white/20 p-1.5 rounded-lg transition-colors">
                 <X className="w-4 h-4" />
@@ -197,13 +231,15 @@ const MainLayout: React.FC<{ children: React.ReactNode; user: User; onLogout: ()
             <div className="p-6 h-80 md:h-[400px] overflow-y-auto bg-slate-50/50 leading-relaxed no-scrollbar">
               {!aiResponse && !aiLoading && (
                 <div className="flex flex-col items-center justify-center h-full text-slate-300 gap-4 opacity-70">
-                   <div className="p-5 bg-white rounded-full shadow-sm"><Sparkles className="w-8 h-8 text-indigo-400" /></div>
+                   <div className="p-5 bg-white rounded-full shadow-sm">
+                     {theme === 'noel' ? <Snowflake className="w-8 h-8 text-sky-500" /> : <Sparkles className="w-8 h-8 text-indigo-400" />}
+                   </div>
                    <p className="text-center font-bold text-[10px] uppercase tracking-widest max-w-[200px]">Tôi có thể giúp gì cho bạn hôm nay?</p>
                 </div>
               )}
               {aiLoading && (
                 <div className="flex flex-col items-center justify-center h-full gap-4">
-                   <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-indigo-600"></div>
+                   <div className={`animate-spin rounded-full h-10 w-10 border-b-2 ${theme === 'noel' ? 'border-red-600' : 'border-indigo-600'}`}></div>
                    <span className="text-[10px] font-black uppercase text-slate-400 animate-pulse">Đang suy nghĩ...</span>
                 </div>
               )}
@@ -220,12 +256,14 @@ const MainLayout: React.FC<{ children: React.ReactNode; user: User; onLogout: ()
                 value={aiQuery}
                 onChange={(e) => setAiQuery(e.target.value)}
                 placeholder="Tra cứu nhanh..."
-                className="flex-1 px-5 py-3.5 bg-slate-100 border-none rounded-xl focus:ring-2 focus:ring-indigo-500/20 text-xs font-bold outline-none"
+                className="flex-1 px-5 py-3.5 bg-slate-100 border-none rounded-xl focus:ring-2 focus:ring-sky-500/20 text-xs font-bold outline-none"
               />
               <button 
                 type="submit" 
                 disabled={aiLoading}
-                className={`p-3.5 rounded-xl text-white transition-all shadow-lg active:scale-90 ${theme === 'tet' ? 'bg-red-600' : 'bg-indigo-600'}`}
+                className={`p-3.5 rounded-xl text-white transition-all shadow-lg active:scale-90 ${
+                  theme === 'noel' ? 'bg-red-700 hover:bg-red-800' : theme === 'tet' ? 'bg-red-600' : 'bg-indigo-600'
+                }`}
               >
                 <Send className="w-5 h-5" />
               </button>
@@ -240,7 +278,24 @@ const MainLayout: React.FC<{ children: React.ReactNode; user: User; onLogout: ()
 const App: React.FC = () => {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [theme, setTheme] = useState<ThemeType>('default');
+  const [theme, setThemeState] = useState<ThemeType>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'default' || saved === 'noel' || saved === 'tet') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'noel';
+  });
+
+  const setTheme = useCallback((next: ThemeType) => {
+    setThemeState(next);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     const checkUser = async () => {
@@ -265,10 +320,10 @@ const App: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="h-screen flex items-center justify-center bg-slate-50">
+      <div className="h-screen flex items-center justify-center bg-[#edf4fb]">
         <div className="flex flex-col items-center gap-6">
-          <div className="w-16 h-16 border-4 border-indigo-600/10 border-t-indigo-600 rounded-full animate-spin"></div>
-          <p className="text-slate-400 text-[10px] font-bold uppercase tracking-[0.3em] animate-pulse">Hệ thống đang sẵn sàng</p>
+          <div className="w-16 h-16 border-4 border-sky-600/15 border-t-red-600 rounded-full animate-spin"></div>
+          <p className="text-slate-500 text-[10px] font-bold uppercase tracking-[0.3em] animate-pulse">Hệ thống đang sẵn sàng</p>
         </div>
       </div>
     );
@@ -276,7 +331,7 @@ const App: React.FC = () => {
 
   return (
     <ThemeContext.Provider value={{ theme, setTheme }}>
-      <SeasonalEffects />
+      <SeasonalEffects isDarkSurface={!user} />
       <HashRouter>
         <Routes>
           <Route path="/login" element={

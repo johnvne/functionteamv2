@@ -148,33 +148,86 @@ export const Header: React.FC<HeaderProps> = ({ user, onMenuClick }) => {
 
   return (
     <header className="h-14 md:h-20 px-4 md:px-8 flex items-center justify-between sticky top-9 z-30">
-      <div className="glass-card absolute inset-x-2 md:inset-x-8 top-1.5 md:top-2 bottom-0 rounded-2xl md:rounded-[2rem] -z-10 border border-white/60 shadow-sm"></div>
+      <div
+        className={`glass-card absolute inset-x-2 md:inset-x-8 top-1.5 md:top-2 bottom-0 rounded-2xl md:rounded-[2rem] -z-10 shadow-sm ${
+          isNoel ? 'border border-sky-200/80' : 'border border-white/60'
+        }`}
+      ></div>
       
       <div className="flex items-center gap-2 md:gap-4 ml-2 md:ml-6">
         <button onClick={onMenuClick} className="lg:hidden p-2 hover:bg-slate-100 rounded-xl transition-colors">
           <Menu className="w-5 h-5 text-slate-600" />
         </button>
         
-        <div className="hidden xs:flex items-center gap-1 bg-slate-100/60 p-1 rounded-xl border border-white shadow-inner">
-           <button onClick={() => setTheme('default')} className={`p-1.5 rounded-lg transition-all ${theme === 'default' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-400'}`} title="Cơ bản"><Palette className="w-3.5 h-3.5" /></button>
-           <button onClick={() => setTheme('tet')} className={`p-1.5 rounded-lg transition-all ${theme === 'tet' ? 'bg-white text-red-600 shadow-sm' : 'text-slate-400'}`} title="Tết"><Gift className="w-3.5 h-3.5" /></button>
+        <div
+          className={`flex items-center gap-1 p-1 rounded-xl border shadow-inner ${
+            isNoel ? 'bg-sky-50/90 border-sky-200/70' : 'bg-slate-100/60 border-white'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setTheme('default')}
+            className={`p-1.5 rounded-lg transition-all ${
+              theme === 'default' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-400 hover:text-slate-600'
+            }`}
+            title="Giao diện cơ bản"
+            aria-label="Giao diện cơ bản"
+          >
+            <Palette className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setTheme('noel')}
+            className={`p-1.5 rounded-lg transition-all ${
+              theme === 'noel' ? 'bg-white text-sky-600 shadow-sm' : 'text-slate-400 hover:text-sky-600'
+            }`}
+            title="Mùa đông Noel"
+            aria-label="Giao diện mùa đông Noel"
+          >
+            <Snowflake className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setTheme('tet')}
+            className={`p-1.5 rounded-lg transition-all ${
+              theme === 'tet' ? 'bg-white text-red-600 shadow-sm' : 'text-slate-400 hover:text-red-600'
+            }`}
+            title="Giao diện Tết"
+            aria-label="Giao diện Tết"
+          >
+            <Gift className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
       <div className="flex items-center gap-2 md:gap-6 mr-2 md:mr-6">
         <div className="relative group hidden lg:block">
-           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 group-focus-within:text-indigo-500 transition-colors" />
-           <input type="text" placeholder="Tìm kiếm..." className="pl-9 pr-3 py-2 bg-slate-50/50 border border-white rounded-xl text-[10px] font-bold focus:bg-white outline-none transition-all w-42 xl:w-48" />
+           <Search className={`absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 transition-colors ${isNoel ? 'group-focus-within:text-sky-600' : 'group-focus-within:text-indigo-500'}`} />
+           <input
+             type="text"
+             placeholder="Tìm kiếm..."
+             className={`pl-9 pr-3 py-2 border rounded-xl text-[10px] font-bold focus:bg-white outline-none transition-all w-42 xl:w-48 ${
+               isNoel ? 'bg-sky-50/50 border-sky-100 focus:border-sky-300' : 'bg-slate-50/50 border-white'
+             }`}
+           />
         </div>
 
         <div className="relative" ref={dropdownRef}>
           <button 
             onClick={handleBellClick} 
-            className={`relative p-2 rounded-xl transition-all ${isOpen ? (isTet ? 'bg-red-50 text-red-600' : 'bg-indigo-50 text-indigo-600') : 'text-slate-400 hover:bg-white'}`}
+            className={`relative p-2 rounded-xl transition-all ${
+              isOpen
+                ? isNoel
+                  ? 'bg-red-50 text-red-700'
+                  : isTet
+                  ? 'bg-red-50 text-red-600'
+                  : 'bg-indigo-50 text-indigo-600'
+                : 'text-slate-400 hover:bg-white'
+            }`}
           >
             <Bell className="w-4.5 h-4.5" />
             {unreadCount > 0 && (
-              <span className={`absolute top-2 right-2 w-2 h-2 rounded-full border-2 border-white animate-pulse ${isTet ? 'bg-red-600' : 'bg-rose-500'}`}></span>
+              <span className={`absolute top-2 right-2 w-2 h-2 rounded-full border-2 border-white ${isNoel || isTet ? 'bg-red-600' : 'bg-rose-500'}`}></span>
             )}
           </button>
           
@@ -193,7 +246,7 @@ export const Header: React.FC<HeaderProps> = ({ user, onMenuClick }) => {
                     {notifications.map((n) => (
                       <li key={n.id} className="p-3 hover:bg-slate-50 rounded-xl transition-all group pointer-events-none">
                         <div className="flex justify-between items-start gap-3">
-                          <div className={`w-8 h-8 rounded-lg shrink-0 flex items-center justify-center ${n.status === 'pending' ? 'bg-amber-50 text-amber-500' : 'bg-indigo-50 text-indigo-500'}`}>
+                          <div className={`w-8 h-8 rounded-lg shrink-0 flex items-center justify-center ${n.status === 'pending' ? 'bg-amber-50 text-amber-500' : isNoel ? 'bg-sky-50 text-sky-600' : 'bg-indigo-50 text-indigo-500'}`}>
                              <Timer className="w-3.5 h-3.5" />
                           </div>
                           <div className="flex-1 min-w-0">
@@ -210,12 +263,18 @@ export const Header: React.FC<HeaderProps> = ({ user, onMenuClick }) => {
           )}
         </div>
         
-        <div className="flex items-center gap-2 md:gap-4 pl-2 md:pl-4 border-l border-slate-100">
+        <div className={`flex items-center gap-2 md:gap-4 pl-2 md:pl-4 border-l ${isNoel ? 'border-sky-100' : 'border-slate-100'}`}>
           <div className="text-right hidden sm:block">
             <p className="text-[10px] font-black text-slate-900 tracking-tighter uppercase leading-none">{user?.name || 'User'}</p>
-            <p className={`text-[7px] font-black uppercase tracking-widest mt-1 ${isTet ? 'text-red-600' : 'text-indigo-600'}`}>{user?.role}</p>
+            <p className={`text-[7px] font-black uppercase tracking-widest mt-1 ${isNoel ? 'text-red-700' : isTet ? 'text-red-600' : 'text-indigo-600'}`}>{user?.role}</p>
           </div>
-          <div className={`w-9 h-9 md:w-11 md:h-11 rounded-xl md:rounded-2xl flex items-center justify-center text-white shadow-md border-2 border-white bg-gradient-to-br ${isTet ? 'from-red-600 to-orange-500' : 'from-indigo-500 to-purple-600'}`}>
+          <div className={`w-9 h-9 md:w-11 md:h-11 rounded-xl md:rounded-2xl flex items-center justify-center text-white shadow-md border-2 border-white bg-gradient-to-br ${
+            isNoel
+              ? 'from-[#0f4c3a] to-[#b91c1c]'
+              : isTet
+              ? 'from-red-600 to-orange-500'
+              : 'from-indigo-500 to-purple-600'
+          }`}>
              <User className="w-4 h-4 md:w-5 md:h-5" />
           </div>
         </div>

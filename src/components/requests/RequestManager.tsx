@@ -88,6 +88,7 @@ export const RequestManager: React.FC<RequestManagerProps> = ({ user }) => {
   const [currentPage, setCurrentPage] = useState(1);
 
   const isTet = theme === 'tet';
+  const isNoel = theme === 'noel';
 
   const fetchRequests = async (_silent = false) => {
     await refetchRequests();
@@ -191,24 +192,25 @@ export const RequestManager: React.FC<RequestManagerProps> = ({ user }) => {
   return (
     <div className="space-y-6 animate-fade-in max-w-7xl mx-auto pb-24 px-2 md:px-0">
       {/* HEADER SECTION */}
-      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 bg-white p-5 md:p-8 rounded-[2rem] md:rounded-[2.5rem] shadow-sm border border-gray-100">
+      <div className={`flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 bg-white p-5 md:p-8 rounded-[2rem] md:rounded-[2.5rem] shadow-sm border ${isNoel ? 'border-sky-200/80' : 'border-gray-100'}`}>
         <div className="flex items-center gap-4">
-          <div className={`p-4 rounded-2xl shadow-xl text-white transform hover:rotate-3 transition-transform ${isTet ? 'bg-red-700 shadow-red-100' : 'bg-indigo-600 shadow-indigo-100'}`}>
+          <div className={`p-4 rounded-2xl shadow-xl text-white transform hover:rotate-3 transition-transform ${isNoel ? 'bg-gradient-to-br from-[#0f4c3a] to-[#b91c1c] shadow-sky-100' : isTet ? 'bg-red-700 shadow-red-100' : 'bg-indigo-600 shadow-indigo-100'}`}>
             <RefreshCw className="w-8 h-8" />
           </div>
           <div>
             <h2 className="text-xl md:text-3xl font-black text-gray-900 tracking-tight uppercase flex items-center gap-2 italic">
                Mượn tài sản
+               {isNoel && <Snowflake className="w-6 h-6 text-sky-500" />}
                {isTet && <Sparkles className="w-6 h-6 text-yellow-500 animate-pulse" />}
             </h2>
             <p className="text-[10px] md:text-xs text-gray-400 font-black uppercase tracking-widest mt-1 opacity-70">Điều hành xuất nhập kho Team V1</p>
           </div>
         </div>
-        <div className="flex bg-gray-100 p-1.5 rounded-2xl border border-gray-200 shadow-inner w-full lg:w-auto">
+        <div className={`flex p-1.5 rounded-2xl border shadow-inner w-full lg:w-auto ${isNoel ? 'bg-sky-50/90 border-sky-200/70' : 'bg-gray-100 border-gray-200'}`}>
             {user.role === 'admin' && (
-              <button onClick={() => setActiveTab('all')} className={`flex-1 lg:flex-none px-8 py-3 rounded-xl text-[11px] font-black uppercase tracking-widest transition-all ${activeTab === 'all' ? (isTet ? 'bg-red-700 text-white shadow-lg' : 'bg-white text-indigo-700 shadow-lg') : 'text-gray-600 hover:text-gray-900'}`}>Hệ thống</button>
+              <button onClick={() => setActiveTab('all')} className={`flex-1 lg:flex-none px-8 py-3 rounded-xl text-[11px] font-black uppercase tracking-widest transition-all ${activeTab === 'all' ? (isNoel || isTet ? 'bg-red-700 text-white shadow-lg' : 'bg-white text-indigo-700 shadow-lg') : 'text-gray-600 hover:text-gray-900'}`}>Hệ thống</button>
             )}
-            <button onClick={() => setActiveTab('personal')} className={`flex-1 lg:flex-none px-8 py-3 rounded-xl text-[11px] font-black uppercase tracking-widest transition-all ${activeTab === 'personal' ? (isTet ? 'bg-red-700 text-white shadow-lg' : 'bg-white text-indigo-700 shadow-lg') : 'text-gray-600 hover:text-gray-900'}`}>Cá nhân</button>
+            <button onClick={() => setActiveTab('personal')} className={`flex-1 lg:flex-none px-8 py-3 rounded-xl text-[11px] font-black uppercase tracking-widest transition-all ${activeTab === 'personal' ? (isNoel || isTet ? 'bg-red-700 text-white shadow-lg' : 'bg-white text-indigo-700 shadow-lg') : 'text-gray-600 hover:text-gray-900'}`}>Cá nhân</button>
         </div>
       </div>
 

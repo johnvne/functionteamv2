@@ -23,17 +23,17 @@ export const LoginForm: React.FC<LoginFormProps> = ({ onLoginSuccess }) => {
 
   const festiveConfig = useMemo(() => {
     if (theme === 'noel') return {
-      bg: 'bg-[#0f172a]',
-      gradient: 'from-blue-900/60 via-slate-950 to-emerald-950',
-      card: 'bg-slate-900/80 border-white/10 backdrop-blur-3xl',
-      accent: 'bg-gradient-to-br from-red-600 to-rose-700',
-      button: 'bg-red-600 hover:bg-red-500 shadow-red-500/20',
-      icon: <TreePine className="text-white w-10 h-10" />,
-      tag: "Giáng Sinh An Lành 🎄",
+      bg: 'bg-[#071525]',
+      gradient: 'from-[#0b2540]/90 via-[#0b1f33] to-[#0a2a23]',
+      card: 'bg-[#0e2236]/85 border-sky-200/20 backdrop-blur-3xl',
+      accent: 'bg-gradient-to-br from-red-600 via-rose-700 to-emerald-800',
+      button: 'bg-gradient-to-r from-red-600 to-rose-700 hover:from-red-500 hover:to-rose-600 shadow-red-900/40',
+      icon: <TreePine className="text-emerald-200 w-10 h-10" />,
+      tag: "Giáng Sinh An Lành · Mùa Đông",
       textColor: 'text-white',
-      mutedText: 'text-blue-200/50',
-      inputBg: 'bg-white/5 border-white/10 text-white',
-      inputFocus: 'focus:border-red-500 focus:ring-red-500/20',
+      mutedText: 'text-sky-200/75',
+      inputBg: 'bg-white/10 border-sky-200/20 text-white',
+      inputFocus: 'focus:border-sky-300 focus:ring-sky-400/20',
       checkColor: 'bg-red-600'
     };
     if (theme === 'tet') return {
