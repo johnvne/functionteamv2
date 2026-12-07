@@ -37,6 +37,7 @@ export const QUERY_KEYS = {
   dutySchedule: ['duty_schedule'] as const,
   supplies: (userId?: string, role?: string) => ['supply_requests', userId, role] as const,
   suppliesAll: ['supply_requests'] as const,
+  attendanceAll: ['attendance_records'] as const,
   badgeCounts: (userId?: string, role?: string) => ['badge_counts', userId, role] as const,
   badgeCountsAll: ['badge_counts'] as const,
   notifications: (userId?: string, role?: string) => ['notifications', userId, role] as const,
@@ -79,6 +80,10 @@ export const invalidateQueries = {
   },
   supplies: () => {
     queryClient.invalidateQueries({ queryKey: QUERY_KEYS.suppliesAll });
+    queryClient.invalidateQueries({ queryKey: QUERY_KEYS.badgeCountsAll });
+  },
+  attendance: () => {
+    queryClient.invalidateQueries({ queryKey: QUERY_KEYS.attendanceAll });
     queryClient.invalidateQueries({ queryKey: QUERY_KEYS.badgeCountsAll });
   },
   all: () => {

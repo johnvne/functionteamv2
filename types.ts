@@ -101,3 +101,27 @@ export interface SupplyRequest {
   completed_at?: string;
   is_self_approved?: boolean;
 }
+
+export type AttendanceRecordType = 'leave' | 'late' | 'early';
+export type AttendanceSessionType = 'full_day' | 'morning' | 'afternoon' | 'hours';
+export type AttendanceStatus = 'pending' | 'approved' | 'rejected';
+export type AttendanceGrade = 'A' | 'B' | 'C';
+
+export interface AttendanceRecord {
+  id: string;
+  user_id: string;
+  user_name: string;
+  employee_id: string;
+  date: string; // YYYY-MM-DD
+  record_type: AttendanceRecordType;
+  session_type: AttendanceSessionType;
+  start_time?: string; // HH:mm
+  end_time?: string; // HH:mm
+  duration_hours: number;
+  duration_sessions: number; // 1 = cả ngày (8.5h), 0.5 = nửa ngày
+  reason?: string;
+  is_unexcused?: boolean; // Nghỉ việc riêng không xin phép (-20 điểm)
+  status: AttendanceStatus;
+  created_at: string;
+  approved_by?: string;
+}

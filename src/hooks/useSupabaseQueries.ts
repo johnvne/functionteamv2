@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
 import { QUERY_KEYS } from '../lib/queryClient';
-import { Tool, BorrowRequest, Employee, OvertimeRequest, DayConfig, DutyGroup, DutySchedule, SupplyRequest } from '../../types';
+import { Tool, BorrowRequest, Employee, OvertimeRequest, DayConfig, DutyGroup, DutySchedule, SupplyRequest, AttendanceRecord } from '../../types';
 import { dutyService } from '../services/dutyService';
 import { supplyService } from '../services/supplyService';
+import { attendanceService } from '../services/attendanceService';
 
 // 1. Tools Query
 export const useToolsQuery = () => {
@@ -233,12 +234,34 @@ export const useSupplyRequestsQuery = (userId?: string, role?: string) => {
   });
 };
 
-// 10. Badge Counts Query (Pending borrow, pending overtime, pending supplies)
+// 9b. Attendance (Late / Early / Leave) Records Query
+export const useAttendanceRecordsQuery = () => {
+  return useQuery<AttendanceRecord[]>({
+    queryKey: QUERY_KEYS.attendanceAll,
+    queryFn: async () => {
+      return await attendanceService.getRecords();
+    },
+  });
+};
+
+// 10. Badge Counts Query (Pending borrow, pending overtime, pending supplies, pending attendance)
 export const useBadgeCountsQuery = (userId?: string, role?: string) => {
-  return useQuery<{ pendingBorrowCount: number; pendingOTCount: number; pendingSupplyCount: number }>({
+  return useQuery<{
+    pendingBorrowCount: number;
+    pendingOTCount: number;
+    pendingSupplyCount: number;
+    pendingAttendanceCount: number;
+  }>({
     queryKey: QUERY_KEYS.badgeCounts(userId, role),
     queryFn: async () => {
-      if (!userId) return { pendingBorrowCount: 0, pendingOTCount: 0, pendingSupplyCount: 0 };
+      if (!userId) {
+        return {
+          pendingBorrowCount: 0,
+          pendingOTCount: 0,
+          pendingSupplyCount: 0,
+          pendingAttendanceCount: 0,
+        };
+      }
       const isAdmin = role === 'admin';
 
       let borrowQuery = supabase
@@ -253,10 +276,11 @@ export const useBadgeCountsQuery = (userId?: string, role?: string) => {
         .eq('status', 'pending');
       if (!isAdmin) otQuery = otQuery.eq('user_id', userId);
 
-      const [{ count: bCount, error: bErr }, { count: oCount, error: oErr }, sCount] = await Promise.all([
+      const [{ count: bCount, error: bErr }, { count: oCount, error: oErr }, sCount, aCount] = await Promise.all([
         borrowQuery,
         otQuery,
         supplyService.getPendingCount(userId, role),
+        attendanceService.getPendingCount(userId, role),
       ]);
 
       if (bErr) console.error('Error fetching borrow badge count:', bErr);
@@ -266,6 +290,7 @@ export const useBadgeCountsQuery = (userId?: string, role?: string) => {
         pendingBorrowCount: bCount || 0,
         pendingOTCount: oCount || 0,
         pendingSupplyCount: sCount || 0,
+        pendingAttendanceCount: aCount || 0,
       };
     },
     enabled: Boolean(userId),

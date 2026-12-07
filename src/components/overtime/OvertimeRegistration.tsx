@@ -1,8 +1,29 @@
 
 import React, { useState, useEffect, useMemo, useContext } from 'react';
-import { User, OvertimeRequest, DayConfig, Employee, DutyGroup, DutySchedule } from '../../../types';
+import { createPortal } from 'react-dom';
+import {
+  User,
+  OvertimeRequest,
+  DayConfig,
+  Employee,
+  DutyGroup,
+  DutySchedule,
+  AttendanceRecord,
+  AttendanceRecordType,
+  AttendanceSessionType,
+  AttendanceStatus,
+} from '../../../types';
 import { supabase } from '../../lib/supabase';
 import { dutyService } from '../../services/dutyService';
+import {
+  attendanceService,
+  ATTENDANCE_STATUS_LABELS,
+  calculateAttendanceDuration,
+  formatDurationVietnamese,
+  formatSessionsVietnamese,
+  RECORD_TYPE_LABELS,
+  SESSION_TYPE_LABELS,
+} from '../../services/attendanceService';
 import { DutyManager } from './DutyManager';
 import { Card } from '../ui/Card';
 import * as XLSX from 'xlsx';
@@ -10,7 +31,8 @@ import {
   Clock, Calendar as CalendarIcon, X, 
   Timer, Loader2, ChevronLeft, ChevronRight, ChevronDown, Download, BarChart3, Users, User as UserIcon, Settings, Check, Trash2, RefreshCw,
   Activity, Home, Briefcase, FileText, CalendarRange, UserCheck, Search, Filter,
-  FileSpreadsheet, FileDown, CalendarDays, Eye, Trophy, Target, Award, Info, Undo2, ArrowRight, Snowflake, Sparkles, UserPlus, UserRoundPen, ChevronUp, Gift, Send, Save, Edit
+  FileSpreadsheet, FileDown, CalendarDays, Eye, Trophy, Target, Award, Info, Undo2, ArrowRight, Snowflake, Sparkles, UserPlus, UserRoundPen, ChevronUp, Gift, Send, Save, Edit,
+  CalendarOff, LogIn, LogOut, AlertTriangle, CheckCircle2, Plus
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { ThemeContext } from '../../../App';
@@ -19,7 +41,8 @@ import {
   useDayConfigsQuery, 
   useEmployeesQuery, 
   useDutyGroupsQuery, 
-  useDutyScheduleQuery 
+  useDutyScheduleQuery,
+  useAttendanceRecordsQuery
 } from '../../hooks/useSupabaseQueries';
 import { queryClient, QUERY_KEYS, invalidateQueries } from '../../lib/queryClient';
 
@@ -66,6 +89,9 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
   const { data: schedData, refetch: refetchDutySchedule } = useDutyScheduleQuery();
   const dutySchedule = schedData || [];
 
+  const { data: attendanceData, refetch: refetchAttendance } = useAttendanceRecordsQuery();
+  const attendanceRecords = attendanceData || [];
+
   const loading = otLoading && requests.length === 0;
   
   // Duty states
@@ -73,6 +99,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
   const [rotationStartDate, setRotationStartDate] = useState<string | null>(null);
   
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<'ot' | 'leave'>('ot');
   const [isConfirmCancelOpen, setIsConfirmCancelOpen] = useState(false); 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -84,6 +111,17 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
   const [startTime, setStartTime] = useState('17:30');
   const [endTime, setEndTime] = useState('20:00');
   const [reason, setReason] = useState('');
+
+  // Leave / Late / Early form states inside calendar modal
+  const [leaveRecordType, setLeaveRecordType] = useState<AttendanceRecordType>('leave');
+  const [leaveSessionType, setLeaveSessionType] = useState<AttendanceSessionType>('full_day');
+  const [leaveStartTime, setLeaveStartTime] = useState('08:00');
+  const [leaveEndTime, setLeaveEndTime] = useState('17:30');
+  const [leaveReason, setLeaveReason] = useState('');
+  const [leaveIsUnexcused, setLeaveIsUnexcused] = useState(false);
+  const [leaveSubmitStatus, setLeaveSubmitStatus] = useState<AttendanceStatus>('approved');
+  const [deletingAttId, setDeletingAttId] = useState<string | null>(null);
+  const [processingAttId, setProcessingAttId] = useState<string | null>(null);
   
   const [editingRequestId, setEditingRequestId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -100,6 +138,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
   const isAdmin = user.role === 'admin';
   const currentMonthStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
   const isTet = theme === 'tet';
+  const isNoel = theme === 'noel';
 
   const isSelectedDayWorking = useMemo(() => {
     if (!selectedDateStr) return true;
@@ -410,7 +449,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
     XLSX.writeFile(workbook, fileName);
   };
 
-  const handleDateClick = (dateStr: string) => {
+  const handleDateClick = (dateStr: string, initialMode: 'ot' | 'leave' = 'ot') => {
     if (isMultiSelectMode) {
       if (selectedDates.includes(dateStr)) {
         setSelectedDates(prev => prev.filter(d => d !== dateStr));
@@ -420,10 +459,189 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
     } else {
       setSelectedDateStr(dateStr);
       setTargetUserId(user.id);
+      setModalMode(initialMode);
+      setLeaveRecordType('leave');
+      setLeaveSessionType('full_day');
+      setLeaveStartTime('08:00');
+      setLeaveEndTime('17:30');
+      setLeaveReason('');
+      setLeaveIsUnexcused(false);
+      setLeaveSubmitStatus('approved');
       setIsModalOpen(true);
       setIsListExpanded(false); 
     }
   };
+
+  const calculatedLeaveDuration = useMemo(
+    () => calculateAttendanceDuration(leaveRecordType, leaveSessionType, leaveStartTime, leaveEndTime),
+    [leaveRecordType, leaveSessionType, leaveStartTime, leaveEndTime]
+  );
+
+  const dayAttendanceInModal = useMemo(() => {
+    if (!selectedDateStr) return [];
+    return attendanceRecords.filter((r) => isSameDay(r.date, selectedDateStr) && (isAdmin || r.user_id === user.id));
+  }, [attendanceRecords, selectedDateStr, isAdmin, user.id]);
+
+  const handleLeaveTypeSwitch = (nextType: AttendanceRecordType) => {
+    setLeaveRecordType(nextType);
+    if (nextType !== 'leave') {
+      setLeaveIsUnexcused(false);
+    }
+    if (nextType === 'leave') {
+      setLeaveSessionType('full_day');
+      setLeaveStartTime('08:00');
+      setLeaveEndTime('17:30');
+    } else if (nextType === 'late') {
+      setLeaveSessionType('hours');
+      setLeaveStartTime('08:00');
+      setLeaveEndTime('08:30');
+    } else {
+      setLeaveSessionType('hours');
+      setLeaveStartTime('16:30');
+      setLeaveEndTime('17:30');
+    }
+  };
+
+  const handleLeaveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (calculatedLeaveDuration.hours <= 0) {
+      setMessage('Thời gian nghỉ/đi muộn/về sớm không hợp lệ.');
+      setTimeout(() => setMessage(null), 2500);
+      return;
+    }
+
+    let reqUserId = user.id;
+    let reqUserName = user.name;
+    let reqEmpId = user.employeeCode;
+    if (isAdmin && targetUserId !== user.id) {
+      const emp = allEmployees.find((em) => em.id === targetUserId);
+      if (emp) {
+        reqUserId = emp.id;
+        reqUserName = emp.name;
+        reqEmpId = emp.employee_id;
+      }
+    }
+
+    const datesToRegister =
+      isMultiSelectMode && selectedDates.length > 0 ? [...selectedDates].sort() : [selectedDateStr];
+
+    setIsSubmitting(true);
+    try {
+      const nextStatus: AttendanceStatus = isAdmin ? leaveSubmitStatus : 'pending';
+      const payloads = datesToRegister.map((d) => ({
+        user_id: reqUserId,
+        user_name: reqUserName,
+        employee_id: reqEmpId,
+        date: d,
+        record_type: leaveRecordType,
+        session_type: leaveRecordType === 'leave' ? leaveSessionType : ('hours' as AttendanceSessionType),
+        start_time: calculatedLeaveDuration.start_time,
+        end_time: calculatedLeaveDuration.end_time,
+        duration_hours: calculatedLeaveDuration.hours,
+        duration_sessions: calculatedLeaveDuration.sessions,
+        reason: leaveReason.trim(),
+        is_unexcused: leaveRecordType === 'leave' && isAdmin ? leaveIsUnexcused : false,
+        status: nextStatus,
+        approved_by: isAdmin && nextStatus === 'approved' ? user.name : undefined,
+      }));
+
+      await attendanceService.createRecords(payloads);
+      invalidateQueries.attendance();
+      window.dispatchEvent(new CustomEvent('refresh-counts'));
+      await refetchAttendance();
+
+      setMessage(
+        nextStatus === 'pending'
+          ? datesToRegister.length > 1
+            ? `Đã gửi yêu cầu ${RECORD_TYPE_LABELS[leaveRecordType]} (${datesToRegister.length} ngày), chờ Admin duyệt!`
+            : `Đã gửi yêu cầu ${RECORD_TYPE_LABELS[leaveRecordType]}, chờ Admin duyệt!`
+          : datesToRegister.length > 1
+          ? `Đã đăng ký ${RECORD_TYPE_LABELS[leaveRecordType]} ${datesToRegister.length} ngày!`
+          : `Đã đăng ký ${RECORD_TYPE_LABELS[leaveRecordType]} thành công!`
+      );
+      if (isMultiSelectMode) {
+        setSelectedDates([]);
+        setIsMultiSelectMode(false);
+      }
+      setTimeout(() => {
+        setMessage(null);
+        setIsModalOpen(false);
+      }, 1400);
+    } catch (err: any) {
+      setMessage('Lỗi: ' + (err.message || 'Không thể lưu đăng ký.'));
+      setTimeout(() => setMessage(null), 3000);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDeleteAttendanceRecord = async (recordId: string) => {
+    setDeletingAttId(recordId);
+    try {
+      await attendanceService.deleteRecord(recordId);
+      invalidateQueries.attendance();
+      window.dispatchEvent(new CustomEvent('refresh-counts'));
+      await refetchAttendance();
+    } catch (err: any) {
+      setMessage('Lỗi: ' + (err.message || 'Không thể xóa bản ghi.'));
+      setTimeout(() => setMessage(null), 2500);
+    } finally {
+      setDeletingAttId(null);
+    }
+  };
+
+  const handleApproveAttendanceRecord = async (rec: AttendanceRecord, status: AttendanceStatus) => {
+    if (!isAdmin) return;
+    setProcessingAttId(rec.id);
+    try {
+      await attendanceService.updateRecord({
+        ...rec,
+        status,
+        approved_by: user.name,
+      });
+      invalidateQueries.attendance();
+      window.dispatchEvent(new CustomEvent('refresh-counts'));
+      await refetchAttendance();
+    } catch (err: any) {
+      setMessage('Lỗi: ' + (err.message || 'Không thể cập nhật trạng thái duyệt.'));
+      setTimeout(() => setMessage(null), 2500);
+    } finally {
+      setProcessingAttId(null);
+    }
+  };
+
+  // Monthly Attendance dataset (for Personal tab)
+  const monthlyAttendanceAllRecords = useMemo(() => {
+    return attendanceRecords.filter((r) => r.date.startsWith(currentMonthStr));
+  }, [attendanceRecords, currentMonthStr]);
+
+  const myMonthlyAttendance = useMemo(() => {
+    const mineAll = monthlyAttendanceAllRecords.filter((r) => r.user_id === user.id);
+    const mineApproved = mineAll.filter((r) => r.status === 'approved');
+    const minePending = mineAll.filter((r) => r.status === 'pending');
+    const leaveRecs = mineApproved.filter((r) => r.record_type === 'leave');
+    const earlyRecs = mineApproved.filter((r) => r.record_type === 'early');
+    const lateRecs = mineApproved.filter((r) => r.record_type === 'late');
+
+    const leaveSessions = Number(leaveRecs.reduce((s, r) => s + r.duration_sessions, 0).toFixed(2));
+    const leaveHours = Number(leaveRecs.reduce((s, r) => s + r.duration_hours, 0).toFixed(2));
+    const earlyHours = Number(earlyRecs.reduce((s, r) => s + r.duration_hours, 0).toFixed(2));
+    const lateHours = Number(lateRecs.reduce((s, r) => s + r.duration_hours, 0).toFixed(2));
+
+    return {
+      records: mineAll,
+      pendingCount: minePending.length,
+      leaveCount: leaveRecs.length,
+      leaveSessions,
+      leaveHours,
+      earlyCount: earlyRecs.length,
+      earlyHours,
+      lateCount: lateRecs.length,
+      lateHours,
+      totalHours: Number((leaveHours + earlyHours + lateHours).toFixed(2)),
+      totalSessions: Number(mineApproved.reduce((s, r) => s + r.duration_sessions, 0).toFixed(2)),
+    };
+  }, [monthlyAttendanceAllRecords, user.id]);
 
   const myStats = useMemo(() => {
     const my = requests.filter(r => r.user_id === user.id && r.date.includes(currentMonthStr));
@@ -498,6 +716,8 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
         const dayAssignedGroup = dayDutyScheduled ? dutyGroups.find(g => g.id === dayDutyScheduled.group_id) : null;
         const isMyDutyDay = !!(dayAssignedGroup && dayAssignedGroup.member_ids?.includes(user?.id));
         const isRotationStart = rotationStartDate === dateStr;
+        const dayAttRecords = attendanceRecords.filter((r) => isSameDay(r.date, dateStr) && r.status !== 'rejected');
+        const myAttRecord = dayAttRecords.find((r) => r.user_id === user.id);
         
         days.push(
             <div 
@@ -520,7 +740,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                             {d}
                         </span>
                         {isToday && (
-                          <span className="text-[6px] md:text-[8px] font-black px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 uppercase tracking-wider animate-pulse shrink-0">Hôm nay</span>
+                          <span className="text-[6px] md:text-[8px] font-black px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 uppercase tracking-wider shrink-0">Hôm nay</span>
                         )}
                         {isMultiSelectMode && (
                             <div className={`w-3 h-3 md:w-4.5 md:h-4.5 rounded border flex items-center justify-center transition-colors ${isSelectedInMulti ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 bg-white group-hover:border-indigo-400'}`}>
@@ -551,13 +771,13 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                       return (
                         <div className="flex flex-col gap-0.5">
                           {isMyDutyDay ? (
-                            <div className="w-fit flex items-center gap-0.5 md:gap-1 bg-red-600 text-white px-1 py-0.5 rounded-md shrink-0 shadow-sm animate-pulse border border-red-500">
-                              <Sparkles className="w-1.5 h-1.5 md:w-2 md:h-2 text-white animate-spin" style={{ animationDuration: '3s' }} />
+                            <div className="w-fit flex items-center gap-0.5 md:gap-1 bg-red-600 text-white px-1 py-0.5 rounded-md shrink-0 shadow-sm border border-red-500">
+                              <Sparkles className="w-1.5 h-1.5 md:w-2 md:h-2 text-white" />
                               <span className="text-[5.5px] md:text-[6.5px] font-black truncate uppercase leading-none">BẠN TRỰC NHẬT</span>
                             </div>
                           ) : (
                             <div className="w-fit flex items-center gap-0.5 md:gap-1 bg-amber-50/15 text-amber-700 border border-amber-500/20 px-1 py-0.5 rounded-md shrink-0">
-                              <Sparkles className="w-1.5 h-1.5 md:w-2 md:h-2 text-amber-500 animate-pulse" />
+                              <Sparkles className="w-1.5 h-1.5 md:w-2 md:h-2 text-amber-500" />
                               <span className="text-[5.5px] md:text-[6.5px] font-extrabold truncate uppercase leading-none">{dayAssignedGroup.name}</span>
                             </div>
                           )}
@@ -574,12 +794,61 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                         </div>
                       );
                     })()}
-                    {myRequest && (
-                      <div className={`w-fit flex items-center gap-0.5 md:gap-1 text-white px-1 py-0.5 rounded-md shrink-0 border border-white/10 ${isTet ? 'bg-red-600' : 'bg-emerald-600'}`}>
-                        <UserIcon className="w-1.5 h-1.5 md:w-2 md:h-2" />
-                        <span className="text-[6px] md:text-[7px] font-black truncate uppercase leading-none">{myRequest.total_hours}h</span>
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-0.5">
+                      {myRequest && (
+                        <div className={`w-fit flex items-center gap-0.5 md:gap-1 text-white px-1 py-0.5 rounded-md shrink-0 border border-white/10 ${isTet ? 'bg-red-600' : 'bg-emerald-600'}`}>
+                          <UserIcon className="w-1.5 h-1.5 md:w-2 md:h-2" />
+                          <span className="text-[6px] md:text-[7px] font-black truncate uppercase leading-none">OT {myRequest.total_hours}h</span>
+                        </div>
+                      )}
+                      {myAttRecord && (
+                        <div
+                          className={`w-fit flex items-center gap-0.5 px-1 py-0.5 rounded-md shrink-0 ${
+                            myAttRecord.status === 'pending'
+                              ? 'bg-amber-50 text-amber-800 border border-dashed border-amber-400'
+                              : myAttRecord.record_type === 'leave'
+                              ? 'bg-rose-600 text-white'
+                              : myAttRecord.record_type === 'early'
+                              ? 'bg-orange-500 text-white'
+                              : 'bg-amber-600 text-white'
+                          }`}
+                          title={`${RECORD_TYPE_LABELS[myAttRecord.record_type]} (${myAttRecord.duration_hours}h) · ${ATTENDANCE_STATUS_LABELS[myAttRecord.status]}`}
+                        >
+                          <span className="text-[6px] md:text-[7px] font-black truncate uppercase leading-none">
+                            {myAttRecord.record_type === 'leave'
+                              ? `Nghỉ ${myAttRecord.duration_sessions}b`
+                              : myAttRecord.record_type === 'early'
+                              ? `Sớm ${myAttRecord.duration_hours}h`
+                              : `Muộn ${myAttRecord.duration_hours}h`}
+                            {myAttRecord.status === 'pending' ? ' · chờ' : ''}
+                          </span>
+                        </div>
+                      )}
+                      {isAdmin && (() => {
+                        const dayPendingAtt = dayAttRecords.filter((r) => r.status === 'pending').length;
+                        const dayApprovedAtt = dayAttRecords.filter((r) => r.status === 'approved').length;
+                        return (
+                          <>
+                            {dayPendingAtt > 0 && (
+                              <span
+                                className="text-[6px] md:text-[7px] font-extrabold px-1 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 leading-none"
+                                title={`${dayPendingAtt} đơn nghỉ/muộn/sớm chờ duyệt`}
+                              >
+                                {dayPendingAtt} chờ duyệt
+                              </span>
+                            )}
+                            {dayApprovedAtt > (myAttRecord && myAttRecord.status === 'approved' ? 1 : 0) && (
+                              <span
+                                className="text-[6px] md:text-[7px] font-bold px-1 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 leading-none"
+                                title={dayAttRecords.map((r) => `${r.user_name}: ${RECORD_TYPE_LABELS[r.record_type]}`).join(', ')}
+                              >
+                                {dayApprovedAtt} vắng
+                              </span>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
                     <div className="flex flex-wrap gap-0.5 max-h-6 md:max-h-12 overflow-hidden">
                       {dayRequestsLocal.length > (myRequest ? 1 : 0) && (
                         <div className="flex -space-x-1 overflow-hidden">
@@ -642,26 +911,35 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                             <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth()+1, 1))} className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-indigo-600 transition-all"><ChevronRight className="w-6 h-6"/></button>
                         </div>
 
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
                             {isAdmin && (
                                 <button
                                     onClick={() => setIsDutyManagerOpen(true)}
-                                    className="px-4 py-2.5 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all bg-amber-500 hover:bg-amber-650 text-white flex items-center justify-center gap-2 shadow-md active:scale-95"
+                                    className="px-3.5 py-2 rounded-xl text-xs font-bold transition-all bg-amber-500 hover:bg-amber-600 text-white inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-95 whitespace-nowrap shrink-0"
                                 >
-                                    <Sparkles className="w-4 h-4" />
-                                    Thiết lập Trực nhật
+                                    <Sparkles className="w-3.5 h-3.5" />
+                                    Trực nhật
                                 </button>
                             )}
+
+                            <button
+                                type="button"
+                                onClick={() => handleDateClick(todayStr, 'leave')}
+                                className="px-3.5 py-2 rounded-xl text-xs font-bold transition-all bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                            >
+                                <CalendarOff className="w-3.5 h-3.5" />
+                                Đăng ký nghỉ / Về sớm
+                            </button>
 
                             <button
                                 onClick={() => {
                                     setIsMultiSelectMode(!isMultiSelectMode);
                                     setSelectedDates([]);
                                 }}
-                                className={`px-4 py-2.5 rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 border shadow-sm ${isMultiSelectMode ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-400'}`}
+                                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center justify-center gap-1.5 border shadow-sm whitespace-nowrap shrink-0 ${isMultiSelectMode ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-400'}`}
                             >
-                                <CalendarDays className="w-4 h-4" />
-                                {isMultiSelectMode ? 'Hủy chọn nhiều ngày' : 'Đăng ký nhiều ngày'}
+                                <CalendarDays className="w-3.5 h-3.5" />
+                                {isMultiSelectMode ? 'Hủy chọn nhiều ngày' : 'Chọn nhiều ngày'}
                             </button>
 
                             {isMultiSelectMode && (
@@ -671,13 +949,14 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                         if (selectedDates.length > 0) {
                                             setSelectedDateStr(selectedDates[0]);
                                             setTargetUserId(user.id);
+                                            setModalMode('ot');
                                             setIsModalOpen(true);
                                             setIsListExpanded(false);
                                         }
                                     }}
-                                    className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-[10px] sm:text-xs font-black uppercase tracking-wider shadow-md transition-all flex items-center justify-center gap-2"
+                                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
                                 >
-                                    <Check className="w-4 h-4 stroke-[3px]" />
+                                    <Check className="w-3.5 h-3.5 stroke-[3px]" />
                                     Đăng ký ({selectedDates.length} ngày)
                                 </button>
                             )}
@@ -784,44 +1063,202 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
 
             {activeTab === 'personal' && (
                 <div className="space-y-6 animate-page-transition">
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                        <div className={`p-6 rounded-[1.5rem] shadow-lg border-none text-white relative overflow-hidden ${isTet ? 'bg-gradient-to-br from-red-600 to-red-800' : 'bg-gradient-to-br from-indigo-600 to-purple-800'}`}>
-                            <h3 className="text-[10px] font-bold uppercase opacity-80 tracking-widest mb-3">Tổng giờ T{currentDate.getMonth()+1}</h3>
-                            <div className="flex items-baseline gap-1.5">
-                                <span className="text-3xl font-extrabold tabular-nums leading-none">{myStats.total.toFixed(1)}</span>
-                                <span className="text-sm font-bold opacity-60">h</span>
+                    {/* Month Switcher Bar for Personal View */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white px-5 py-3.5 rounded-2xl border border-slate-200/80">
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1))}
+                                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                            >
+                                <ChevronLeft className="w-4 h-4" />
+                            </button>
+                            <span className="text-sm font-extrabold text-slate-900 tabular-nums">
+                                Tháng {currentDate.getMonth() + 1} / {currentDate.getFullYear()}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1))}
+                                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                            >
+                                <ChevronRight className="w-4 h-4" />
+                            </button>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => handleDateClick(todayStr, 'leave')}
+                            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 inline-flex items-center gap-1.5 transition-colors self-start sm:self-auto"
+                        >
+                            <CalendarOff className="w-3.5 h-3.5" />
+                            Đăng ký nghỉ / Về sớm
+                        </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div className={`p-5 rounded-2xl shadow-sm text-white relative overflow-hidden ${isNoel || isTet ? 'bg-gradient-to-br from-red-700 to-rose-800' : 'bg-gradient-to-br from-indigo-600 to-purple-800'}`}>
+                            <h3 className="text-[11px] font-semibold opacity-80 mb-2">Tổng giờ OT T{currentDate.getMonth()+1}</h3>
+                            <div className="flex items-baseline gap-1.5 tabular-nums">
+                                <span className="text-3xl font-extrabold leading-none">{myStats.total.toFixed(1)}</span>
+                                <span className="text-xs font-semibold opacity-75">giờ · {myStats.count} buổi</span>
                             </div>
                         </div>
                         
-                        <Card className="p-6 border-none bg-white rounded-[1.5rem] shadow-sm flex items-center gap-5">
-                            <div className="p-4 bg-emerald-50 rounded-2xl text-emerald-600"><Check className="w-7 h-7"/></div>
-                            <div>
-                                <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Đăng ký</p>
-                                <p className="text-2xl font-extrabold text-slate-900 tabular-nums">{myStats.count}</p>
+                        <Card className="p-5 border border-slate-200/80 bg-white rounded-2xl shadow-sm flex items-center gap-4">
+                            <div className="p-3 bg-rose-50 rounded-xl text-rose-600"><CalendarOff className="w-5 h-5"/></div>
+                            <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-500">Nghỉ phép T{currentDate.getMonth()+1}</p>
+                                <p className="text-xl font-extrabold text-slate-900 tabular-nums mt-0.5">
+                                    {myMonthlyAttendance.leaveSessions} <span className="text-xs font-semibold text-slate-500">buổi · {myMonthlyAttendance.leaveHours}h</span>
+                                </p>
                             </div>
                         </Card>
 
-                        <Card className="p-6 border-none bg-white rounded-[1.5rem] shadow-sm flex items-center gap-5">
-                            <div className="p-4 bg-amber-50 rounded-2xl text-amber-600"><Timer className="w-7 h-7"/></div>
-                            <div>
-                                <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Đang chờ</p>
-                                <p className="text-2xl font-extrabold text-slate-900 tabular-nums">{myStats.pending}</p>
+                        <Card className="p-5 border border-slate-200/80 bg-white rounded-2xl shadow-sm flex items-center gap-4">
+                            <div className="p-3 bg-orange-50 rounded-xl text-orange-600"><LogOut className="w-5 h-5"/></div>
+                            <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-500">Về sớm / Đi muộn</p>
+                                <p className="text-xl font-extrabold text-slate-900 tabular-nums mt-0.5">
+                                    {myMonthlyAttendance.earlyCount + myMonthlyAttendance.lateCount}{' '}
+                                    <span className="text-xs font-semibold text-slate-500">
+                                        lần · {Number((myMonthlyAttendance.earlyHours + myMonthlyAttendance.lateHours).toFixed(2))}h
+                                    </span>
+                                </p>
+                            </div>
+                        </Card>
+
+                        <Card className="p-5 border border-slate-200/80 bg-white rounded-2xl shadow-sm flex items-center gap-4">
+                            <div className="p-3 bg-amber-50 rounded-xl text-amber-600"><Timer className="w-5 h-5"/></div>
+                            <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-500">Đang chờ duyệt</p>
+                                <p className="text-xl font-extrabold text-slate-900 tabular-nums mt-0.5">
+                                    {myStats.pending + myMonthlyAttendance.pendingCount}{' '}
+                                    <span className="text-xs font-semibold text-slate-500">
+                                        ({myMonthlyAttendance.pendingCount} nghỉ/sớm)
+                                    </span>
+                                </p>
                             </div>
                         </Card>
                     </div>
 
-                    <Card className="rounded-[2rem] p-6 md:p-8 shadow-sm border-none bg-white">
-                        <div className="flex justify-between items-center mb-8">
-                            <h4 className="text-lg font-extrabold text-slate-900 uppercase flex items-center gap-3"><Activity className="text-indigo-600" /> Biểu đồ hoạt động</h4>
+                    {/* Personal Leave / Early / Late Tracking Table */}
+                    <Card noPadding className="rounded-2xl border border-slate-200/80 bg-white shadow-sm overflow-hidden">
+                        <div className="px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                                <h4 className="text-sm font-extrabold text-slate-900">
+                                    Theo dõi Nghỉ · Đi muộn · Về sớm của bạn (Tháng {currentDate.getMonth() + 1}/{currentDate.getFullYear()})
+                                </h4>
+                                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                                    Đã duyệt: <strong className="text-slate-800">{myMonthlyAttendance.leaveSessions} buổi nghỉ</strong> ({myMonthlyAttendance.leaveHours}h) ·{' '}
+                                    <strong className="text-slate-800">{myMonthlyAttendance.earlyCount} lần về sớm</strong> ({myMonthlyAttendance.earlyHours}h) ·{' '}
+                                    <strong className="text-slate-800">{myMonthlyAttendance.lateCount} lần đi muộn</strong> ({myMonthlyAttendance.lateHours}h)
+                                </p>
+                            </div>
                         </div>
-                        <div className="h-64 md:h-80 w-full">
+
+                        {myMonthlyAttendance.records.length === 0 ? (
+                            <div className="py-10 px-6 text-center text-xs text-slate-500">
+                                Tháng {currentDate.getMonth() + 1} bạn chưa có ghi nhận nghỉ, đi muộn hay về sớm nào.
+                            </div>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left border-collapse">
+                                    <thead>
+                                        <tr className="border-b border-slate-200/80 text-[11px] font-bold text-slate-500 bg-slate-50/50">
+                                            <th className="py-2.5 px-5">Ngày</th>
+                                            <th className="py-2.5 px-4">Phân loại</th>
+                                            <th className="py-2.5 px-4">Thời gian</th>
+                                            <th className="py-2.5 px-4 text-right">Buổi / Giờ</th>
+                                            <th className="py-2.5 px-4">Lý do</th>
+                                            <th className="py-2.5 px-4">Trạng thái</th>
+                                            <th className="py-2.5 px-5 text-right">Hủy</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100 text-xs">
+                                        {myMonthlyAttendance.records.map((rec) => (
+                                            <tr key={rec.id} className="hover:bg-slate-50/70">
+                                                <td className="py-3 px-5 font-mono tabular-nums font-bold text-slate-800 whitespace-nowrap">
+                                                    {rec.date.split('-').reverse().join('/')}
+                                                </td>
+                                                <td className="py-3 px-4 whitespace-nowrap">
+                                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                                                        rec.record_type === 'leave'
+                                                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                            : rec.record_type === 'early'
+                                                            ? 'bg-orange-50 text-orange-700 border-orange-200'
+                                                            : 'bg-amber-50 text-amber-700 border-amber-200'
+                                                    }`}>
+                                                        {RECORD_TYPE_LABELS[rec.record_type]}
+                                                    </span>
+                                                </td>
+                                                <td className="py-3 px-4 text-slate-700 tabular-nums whitespace-nowrap">
+                                                    {rec.record_type === 'leave' ? `${SESSION_TYPE_LABELS[rec.session_type]} · ` : ''}
+                                                    {rec.start_time} – {rec.end_time}
+                                                </td>
+                                                <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                                                    <span className="font-bold text-slate-900">{rec.duration_hours}h</span>
+                                                    {rec.record_type === 'leave' && (
+                                                        <span className="text-slate-400 ml-1">({rec.duration_sessions}b)</span>
+                                                    )}
+                                                </td>
+                                                <td className="py-3 px-4 text-slate-600 max-w-[200px] truncate" title={rec.reason || ''}>
+                                                    {rec.reason || '—'}
+                                                </td>
+                                                <td className="py-3 px-4 whitespace-nowrap">
+                                                    <span
+                                                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                                                            rec.status === 'pending'
+                                                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                                                : rec.status === 'rejected'
+                                                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                        }`}
+                                                        title={rec.approved_by ? `Xử lý bởi ${rec.approved_by}` : undefined}
+                                                    >
+                                                        {ATTENDANCE_STATUS_LABELS[rec.status]}
+                                                    </span>
+                                                </td>
+                                                <td className="py-3 px-5 text-right">
+                                                    {(isAdmin || rec.status === 'pending') ? (
+                                                        <button
+                                                            type="button"
+                                                            disabled={deletingAttId === rec.id}
+                                                            onClick={() => handleDeleteAttendanceRecord(rec.id)}
+                                                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                                                            title="Hủy yêu cầu"
+                                                        >
+                                                            {deletingAttId === rec.id ? (
+                                                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                            ) : (
+                                                                <Trash2 className="w-3.5 h-3.5" />
+                                                            )}
+                                                        </button>
+                                                    ) : (
+                                                        <span className="text-[11px] text-slate-300">—</span>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </Card>
+
+                    <Card className="rounded-2xl p-6 md:p-8 shadow-sm border border-slate-200/80 bg-white">
+                        <div className="flex justify-between items-center mb-6">
+                            <h4 className="text-base font-extrabold text-slate-900 flex items-center gap-2.5">
+                                <Activity className={isNoel || isTet ? 'text-red-700 w-5 h-5' : 'text-indigo-600 w-5 h-5'} />
+                                Biểu đồ giờ OT trong tháng
+                            </h4>
+                        </div>
+                        <div className="h-64 md:h-72 w-full">
                             <ResponsiveContainer width="100%" height="100%">
                                 <BarChart data={myStats.trend}>
                                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
                                     <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{fontSize: 9, fontWeight: 700, fill: '#94a3b8'}} dy={10} />
                                     <YAxis axisLine={false} tickLine={false} tick={{fontSize: 9, fontWeight: 700, fill: '#94a3b8'}} />
                                     <Tooltip cursor={{fill: '#f8fafc'}} contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 30px rgba(0,0,0,0.05)' }} />
-                                    <Bar dataKey="hours" fill={isTet ? "#dc2626" : "#4f46e5"} radius={[4, 4, 0, 0]} barSize={14} />
+                                    <Bar dataKey="hours" fill={isNoel || isTet ? "#b91c1c" : "#4f46e5"} radius={[4, 4, 0, 0]} barSize={14} />
                                 </BarChart>
                             </ResponsiveContainer>
                         </div>
@@ -959,42 +1396,92 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
             )}
         </div>
 
-        {/* MODAL ĐĂNG KÝ */}
-        {isModalOpen && (
-            <div className="fixed inset-0 bg-slate-900/60 z-[100] flex items-end md:items-center justify-center backdrop-blur-md animate-fade-in px-0 md:px-6">
-                <div className="bg-white rounded-t-[2.5rem] md:rounded-[3rem] shadow-2xl w-full max-w-xl animate-zoom-in overflow-hidden max-h-[92vh] flex flex-col border border-white/20">
-                    <div className={`${isTet ? 'bg-gradient-to-r from-red-600 to-red-800' : 'bg-gradient-to-r from-indigo-600 to-purple-800'} p-5 md:p-6 flex justify-between items-center text-white shrink-0 shadow-lg`}>
+        {/* MODAL ĐĂNG KÝ TĂNG CA & NGHỈ / VỀ SỚM */}
+        {isModalOpen && createPortal(
+            <div className="fixed inset-0 bg-slate-900/60 z-[115] flex items-end md:items-center justify-center backdrop-blur-md animate-fade-in px-0 md:px-6 pt-12">
+                <div className="bg-white rounded-t-[2rem] md:rounded-[2rem] shadow-2xl w-full max-w-xl animate-zoom-in overflow-hidden max-h-[calc(100vh-3.75rem)] flex flex-col border border-slate-200/80">
+                    <div className={`${
+                        modalMode === 'leave'
+                            ? 'bg-gradient-to-r from-[#881337] via-[#9f1239] to-[#be123c]'
+                            : isNoel
+                            ? 'bg-gradient-to-r from-[#0b2942] via-[#0f4c3a] to-[#991b1b]'
+                            : isTet
+                            ? 'bg-gradient-to-r from-red-600 to-red-800'
+                            : 'bg-gradient-to-r from-indigo-600 to-purple-800'
+                    } p-5 flex justify-between items-center text-white shrink-0 shadow-md`}>
                         <div>
-                            <h3 className="text-lg md:text-xl font-extrabold tracking-tight">Ghi nhận tăng ca {isMultiSelectMode && selectedDates.length > 1 ? 'nhiều ngày' : ''}</h3>
-                            <p className="text-[9px] font-bold uppercase tracking-[0.2em] opacity-70 mt-0.5">
+                            <h3 className="text-base md:text-lg font-extrabold tracking-tight">
+                                {modalMode === 'leave'
+                                    ? `Đăng ký Nghỉ / Về sớm${isMultiSelectMode && selectedDates.length > 1 ? ' nhiều ngày' : ''}`
+                                    : `Ghi nhận tăng ca${isMultiSelectMode && selectedDates.length > 1 ? ' nhiều ngày' : ''}`}
+                            </h3>
+                            <p className="text-[11px] font-semibold opacity-85 mt-0.5 tabular-nums">
                                 {isMultiSelectMode && selectedDates.length > 1 
-                                    ? `${selectedDates.length} ngày đã chọn (từ ${selectedDates.sort()[0].split('-').reverse().join('/')} đến ${selectedDates.sort()[selectedDates.length - 1].split('-').reverse().join('/')})`
+                                    ? `${selectedDates.length} ngày đã chọn (${[...selectedDates].sort()[0].split('-').reverse().join('/')} – ${[...selectedDates].sort()[selectedDates.length - 1].split('-').reverse().join('/')})`
                                     : `Ngày ${selectedDateStr.split('-').reverse().join('/')}`}
                             </p>
                         </div>
-                        <button onClick={() => { setIsModalOpen(false); setIsEmployeeDropdownOpen(false); }} className="p-3 hover:bg-white/20 rounded-full transition-all active:scale-90"><X className="w-5 h-5"/></button>
+                        <button
+                            type="button"
+                            onClick={() => { setIsModalOpen(false); setIsEmployeeDropdownOpen(false); }}
+                            className="p-2 hover:bg-white/20 rounded-xl transition-all active:scale-90"
+                        >
+                            <X className="w-5 h-5"/>
+                        </button>
+                    </div>
+
+                    {/* 2-MODE SEGMENTED SWITCHER: TĂNG CA vs NGHỈ / VỀ SỚM */}
+                    <div className="px-4 md:px-6 py-3 bg-white border-b border-slate-100 shrink-0">
+                        <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+                            <button
+                                type="button"
+                                onClick={() => setModalMode('ot')}
+                                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                                    modalMode === 'ot'
+                                        ? 'bg-white text-slate-900 shadow-sm'
+                                        : 'text-slate-500 hover:text-slate-800'
+                                }`}
+                            >
+                                <Clock className={`w-3.5 h-3.5 ${modalMode === 'ot' ? 'text-indigo-600' : ''}`} />
+                                Đăng ký Tăng ca (OT)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setModalMode('leave')}
+                                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                                    modalMode === 'leave'
+                                        ? 'bg-white text-rose-700 shadow-sm'
+                                        : 'text-slate-500 hover:text-slate-800'
+                                }`}
+                            >
+                                <CalendarOff className={`w-3.5 h-3.5 ${modalMode === 'leave' ? 'text-rose-600' : ''}`} />
+                                Đăng ký Nghỉ / Về sớm
+                            </button>
+                        </div>
                     </div>
                     
-                    <div className="p-4 md:p-8 space-y-6 overflow-y-auto no-scrollbar pb-20 bg-slate-50 flex-1 relative">
+                    <div className="p-4 md:p-6 space-y-5 overflow-y-auto no-scrollbar pb-10 bg-slate-50 flex-1 relative">
                         {message && (
-                          <div className="absolute inset-0 z-50 flex items-center justify-center bg-white/90 backdrop-blur-sm animate-fade-in">
-                            <div className="text-center space-y-4 p-8">
-                              <div className="w-20 h-20 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto animate-bounce shadow-lg">
-                                <Check className="w-10 h-10 stroke-[3px]" />
+                          <div className="absolute inset-0 z-50 flex items-center justify-center bg-white/92 backdrop-blur-sm animate-fade-in">
+                            <div className="text-center space-y-3 p-8">
+                              <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-md">
+                                <Check className="w-8 h-8 stroke-[3px]" />
                               </div>
-                              <h3 className="text-2xl font-black text-slate-900 italic uppercase tracking-tight">{message}</h3>
-                              <p className="text-xs font-bold text-slate-500 uppercase tracking-widest animate-pulse">Hệ thống đang cập nhật...</p>
+                              <h3 className="text-lg font-extrabold text-slate-900 tracking-tight">{message}</h3>
+                              <p className="text-xs font-semibold text-slate-500">Đang cập nhật dữ liệu...</p>
                             </div>
                           </div>
                         )}
 
                         {/* Summary of multi-select dates */}
                         {isMultiSelectMode && selectedDates.length > 1 && (
-                            <div className="bg-indigo-50/50 p-4 rounded-2xl border border-indigo-100 space-y-2">
-                                <h4 className="text-[10px] font-extrabold uppercase tracking-widest text-indigo-700">Các ngày đăng ký ({selectedDates.length} ngày)</h4>
-                                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto no-scrollbar">
-                                    {selectedDates.sort().map(d => (
-                                        <span key={d} className="px-2.5 py-1 bg-white text-indigo-700 text-[10px] font-black rounded-lg border border-indigo-100 shadow-sm uppercase leading-none">
+                            <div className={`p-3.5 rounded-2xl border space-y-2 ${modalMode === 'leave' ? 'bg-rose-50/70 border-rose-100' : 'bg-indigo-50/60 border-indigo-100'}`}>
+                                <h4 className={`text-[11px] font-bold ${modalMode === 'leave' ? 'text-rose-700' : 'text-indigo-700'}`}>
+                                    Các ngày đã chọn ({selectedDates.length} ngày)
+                                </h4>
+                                <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto no-scrollbar">
+                                    {[...selectedDates].sort().map(d => (
+                                        <span key={d} className={`px-2 py-1 bg-white text-[11px] font-bold rounded-lg border tabular-nums leading-none ${modalMode === 'leave' ? 'text-rose-700 border-rose-200' : 'text-indigo-700 border-indigo-200'}`}>
                                             {d.split('-').reverse().join('/')}
                                         </span>
                                     ))}
@@ -1002,130 +1489,301 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                             </div>
                         )}
 
-                        {!isMultiSelectMode && (
-                            <div className="space-y-3">
-                                <div className="flex items-center justify-between ml-1">
-                                    <h4 className="text-[9px] font-extrabold uppercase tracking-widest text-slate-400">Danh sách OT trong ngày</h4>
-                                    {isAdmin && (
-                                        <button 
-                                          type="button"
-                                          onClick={() => {
-                                            setTargetUserId(user.id);
-                                            setEditingRequestId(null);
-                                          }}
-                                          className="text-[8px] font-black text-indigo-600 uppercase px-3 py-1.5 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors flex items-center gap-1"
-                                        >
-                                          + Thêm mới
-                                        </button>
-                                    )}
-                                </div>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-32 overflow-y-auto no-scrollbar p-0.5">
-                                    {dayRequestsInModal.length === 0 ? (
-                                        <div className="col-span-full py-6 text-center bg-white/50 rounded-2xl border-2 border-dashed border-slate-200 text-[9px] font-bold text-slate-400 uppercase">Chưa có ai đăng ký</div>
-                                    ) : (
-                                        dayRequestsInModal.map((r) => (
-                                            <div 
-                                                key={r.id} 
-                                                onClick={() => isAdmin && setTargetUserId(r.user_id)}
-                                                className={`flex items-center justify-between p-3 bg-white rounded-xl border shadow-sm transition-all group 
-                                                    ${isAdmin ? 'cursor-pointer hover:border-indigo-500 hover:shadow-md active:scale-95' : ''}
-                                                    ${r.user_id === targetUserId ? 'ring-2 ring-indigo-500 border-indigo-100 bg-indigo-50/10' : 'border-slate-100'}`}
+                        {modalMode === 'ot' ? (
+                            <>
+                                {!isMultiSelectMode && (
+                                    <div className="space-y-2.5">
+                                        <div className="flex items-center justify-between">
+                                            <h4 className="text-xs font-bold text-slate-600">Danh sách OT trong ngày</h4>
+                                            {isAdmin && (
+                                                <button 
+                                                  type="button"
+                                                  onClick={() => {
+                                                    setTargetUserId(user.id);
+                                                    setEditingRequestId(null);
+                                                  }}
+                                                  className="text-[11px] font-bold text-indigo-600 px-2.5 py-1 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors flex items-center gap-1"
+                                                >
+                                                  + Thêm mới
+                                                </button>
+                                            )}
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-32 overflow-y-auto no-scrollbar p-0.5">
+                                            {dayRequestsInModal.length === 0 ? (
+                                                <div className="col-span-full py-5 text-center bg-white/70 rounded-xl border border-dashed border-slate-200 text-xs font-medium text-slate-400">Chưa có ai đăng ký OT ngày này</div>
+                                            ) : (
+                                                dayRequestsInModal.map((r) => (
+                                                    <div 
+                                                        key={r.id} 
+                                                        onClick={() => isAdmin && setTargetUserId(r.user_id)}
+                                                        className={`flex items-center justify-between p-2.5 bg-white rounded-xl border transition-all group 
+                                                            ${isAdmin ? 'cursor-pointer hover:border-indigo-400 active:scale-[0.98]' : ''}
+                                                            ${r.user_id === targetUserId ? 'ring-2 ring-indigo-500 border-indigo-200 bg-indigo-50/10' : 'border-slate-200/80'}`}
+                                                    >
+                                                        <div className="flex items-center gap-2 min-w-0">
+                                                            <div className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs text-white shrink-0 ${isTet ? 'bg-red-600' : isNoel ? 'bg-[#0f4c3a]' : 'bg-indigo-600'}`}>{r.users?.name?.charAt(0)}</div>
+                                                            <div className="min-w-0">
+                                                                <p className={`text-xs font-bold truncate leading-tight ${r.user_id === targetUserId ? 'text-indigo-700' : 'text-slate-900'}`}>{r.users?.name}</p>
+                                                                {isAdmin && r.user_id === targetUserId && <span className="text-[10px] font-semibold text-indigo-500 flex items-center gap-0.5"><Edit className="w-2.5 h-2.5" /> Đang sửa</span>}
+                                                            </div>
+                                                        </div>
+                                                        <div className={`text-[11px] font-bold font-mono tabular-nums px-2 py-0.5 rounded-md shrink-0 ${r.user_id === targetUserId ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'}`}>{r.total_hours}h</div>
+                                                    </div>
+                                                ))
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {isAdmin && !isMultiSelectMode && (
+                                    <div className="bg-white p-3.5 rounded-2xl border border-slate-200/80 space-y-3">
+                                        <div className="flex items-center gap-2">
+                                            <Settings className="w-3.5 h-3.5 text-slate-400" />
+                                            <h4 className="text-xs font-bold text-slate-800">Thiết lập ngày công (Admin)</h4>
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-2.5 relative">
+                                            <button 
+                                                type="button"
+                                                onClick={() => updateDayWorkingStatus(false)} 
+                                                className={`py-2.5 rounded-xl border transition-all font-bold text-xs ${ (isSelectedDayWorking === false) ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-slate-500 border-slate-200 hover:border-rose-300' }`}
                                             >
-                                                <div className="flex items-center gap-2.5">
-                                                    <div className={`w-7 h-7 rounded-lg flex items-center justify-center font-black text-[10px] text-white shadow-sm transition-transform group-hover:scale-110 ${isTet ? 'bg-red-600' : 'bg-indigo-600'}`}>{r.users?.name?.charAt(0)}</div>
-                                                    <div className="flex flex-col">
-                                                        <p className={`text-[11px] font-bold uppercase truncate leading-none ${r.user_id === targetUserId ? 'text-indigo-600' : 'text-slate-900'}`}>{r.users?.name}</p>
-                                                        {isAdmin && r.user_id === targetUserId && <span className="text-[7px] font-black text-indigo-400 uppercase mt-0.5 flex items-center gap-1"><Edit className="w-2 h-2" /> Đang sửa</span>}
+                                                Ngày nghỉ
+                                            </button>
+                                            <button 
+                                                type="button"
+                                                onClick={() => updateDayWorkingStatus(true)} 
+                                                className={`py-2.5 rounded-xl border transition-all font-bold text-xs ${ (isSelectedDayWorking === true) ? (isTet ? 'bg-red-600 border-red-600 text-white' : isNoel ? 'bg-[#0f4c3a] border-[#0f4c3a] text-white' : 'bg-indigo-600 border-indigo-600 text-white') : 'bg-white text-slate-500 border-slate-200 hover:border-indigo-300' }`}
+                                            >
+                                                Ngày đi làm
+                                            </button>
+                                            {isConfigUpdating && (
+                                                <div className="absolute inset-0 bg-white/60 backdrop-blur-[1px] flex items-center justify-center rounded-xl">
+                                                    <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {!isMultiSelectMode && (
+                                    <div className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-3 ${isSelectedDayWorking ? 'bg-indigo-50/40 border-indigo-100 text-indigo-800' : 'bg-rose-50/40 border-rose-100 text-rose-800'}`}>
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                            <Info className="w-4 h-4 shrink-0" />
+                                            <p className="text-[11px] font-medium leading-snug">
+                                                {isSelectedDayWorking 
+                                                    ? "Ngày đi làm: OT sau 17:30 (T2-T6) hoặc 14:30 (T7). >5h trừ 0.5h, >8h trừ 1h."
+                                                    : "Ngày nghỉ/Lễ: Tính toàn thời gian. >4h trừ 0.5h, >8h trừ 1h."}
+                                            </p>
+                                        </div>
+                                        <span className={`px-2 py-1 rounded-md text-[10px] font-bold border bg-white whitespace-nowrap shrink-0 ${isSelectedDayWorking ? 'border-indigo-200' : 'border-rose-200'}`}>
+                                            {isSelectedDayWorking ? 'OT sau ca' : 'OT cả ngày'}
+                                        </span>
+                                    </div>
+                                )}
+
+                                <form onSubmit={handleSubmit} className="space-y-4">
+                                    <div className="bg-white p-4 md:p-5 rounded-2xl border border-slate-200/80 space-y-4">
+                                        {isAdmin && (
+                                            <div className="space-y-1.5 relative">
+                                                <label className="text-xs font-bold text-slate-600">Nhân sự thực hiện</label>
+                                                <div className="flex flex-col gap-2 relative">
+                                                    <div className="relative">
+                                                        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+                                                        <input 
+                                                            type="text" 
+                                                            placeholder="Tìm tên hoặc mã nhân viên..."
+                                                            value={empSearchTerm}
+                                                            onChange={(e) => {
+                                                                setEmpSearchTerm(e.target.value);
+                                                                setIsEmployeeDropdownOpen(true);
+                                                            }}
+                                                            onFocus={() => setIsEmployeeDropdownOpen(true)}
+                                                            className="w-full pl-9 pr-14 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:bg-white focus:border-indigo-500 transition-all text-slate-900"
+                                                        />
+                                                        {empSearchTerm && (
+                                                            <button 
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setEmpSearchTerm('');
+                                                                    setIsEmployeeDropdownOpen(true);
+                                                                }}
+                                                                className="absolute right-9 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 rounded-full"
+                                                            >
+                                                                <X className="w-3 h-3" />
+                                                            </button>
+                                                        )}
+                                                        <button 
+                                                            type="button"
+                                                            onClick={() => setIsEmployeeDropdownOpen(!isEmployeeDropdownOpen)}
+                                                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 hover:bg-slate-100 rounded-lg text-slate-400"
+                                                        >
+                                                            <ChevronDown className={`w-4 h-4 transition-transform ${isEmployeeDropdownOpen ? 'rotate-180' : ''}`} />
+                                                        </button>
+                                                    </div>
+                                                    
+                                                    {isEmployeeDropdownOpen && (
+                                                        <div className="absolute top-[100%] left-0 w-full bg-white border border-slate-200 rounded-xl shadow-xl mt-1 z-[150] max-h-52 overflow-y-auto no-scrollbar py-1.5">
+                                                            {allEmployees.filter(emp => 
+                                                                emp.name.toLowerCase().includes(empSearchTerm.toLowerCase()) || 
+                                                                emp.employee_id.toLowerCase().includes(empSearchTerm.toLowerCase())
+                                                            ).length === 0 ? (
+                                                                <div className="px-4 py-5 text-center text-slate-400 text-xs">Không tìm thấy thành viên</div>
+                                                            ) : (
+                                                                allEmployees
+                                                                    .filter(emp => 
+                                                                        emp.name.toLowerCase().includes(empSearchTerm.toLowerCase()) || 
+                                                                        emp.employee_id.toLowerCase().includes(empSearchTerm.toLowerCase())
+                                                                    )
+                                                                    .map(emp => (
+                                                                        <button
+                                                                            key={emp.id}
+                                                                            type="button"
+                                                                            onClick={() => {
+                                                                                setTargetUserId(emp.id);
+                                                                                setEmpSearchTerm(`${emp.name} • ${emp.employee_id}`);
+                                                                                setIsEmployeeDropdownOpen(false);
+                                                                            }}
+                                                                            className={`w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-center justify-between border-b border-slate-50 last:border-none
+                                                                                ${emp.id === targetUserId ? 'bg-indigo-50/50 text-indigo-700 font-bold' : 'text-slate-700 font-medium'}`}
+                                                                        >
+                                                                            <div className="flex items-center gap-2.5">
+                                                                                <div className="w-6 h-6 rounded bg-slate-100 text-slate-700 flex items-center justify-center text-[11px] font-bold">{emp.name.charAt(0)}</div>
+                                                                                <div className="flex flex-col">
+                                                                                    <span className="text-xs leading-tight">{emp.name}</span>
+                                                                                    <span className="text-[10px] text-slate-400 font-mono">{emp.employee_id}</span>
+                                                                                </div>
+                                                                            </div>
+                                                                            {emp.id === targetUserId && <Check className="w-4 h-4 text-indigo-600" />}
+                                                                        </button>
+                                                                    ))
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div className="space-y-1">
+                                                <label className="block text-xs font-bold text-slate-600">Giờ bắt đầu</label>
+                                                <input type="time" required value={startTime} onChange={(e) => setStartTime(e.target.value)} className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 outline-none focus:bg-white focus:border-indigo-500 tabular-nums"/>
+                                            </div>
+                                            <div className="space-y-1">
+                                                <label className="block text-xs font-bold text-slate-600">Giờ kết thúc</label>
+                                                <input type="time" required value={endTime} onChange={(e) => setEndTime(e.target.value)} className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 outline-none focus:bg-white focus:border-indigo-500 tabular-nums"/>
+                                            </div>
+                                        </div>
+
+                                        <div className="space-y-2">
+                                            <div className="flex justify-between items-center">
+                                                <label className="text-xs font-bold text-slate-600">Nội dung công việc (tùy chọn)</label>
+                                                <div className={`text-xs font-bold px-2.5 py-1 rounded-lg border flex items-center gap-1.5 tabular-nums ${isTet ? 'bg-red-50 text-red-700 border-red-100' : 'bg-indigo-50 text-indigo-700 border-indigo-100'}`}>
+                                                    <Timer className="w-3.5 h-3.5" />
+                                                    {isMultiSelectMode && selectedDates.length > 1 ? 'Tính theo ngày thực tế' : `${calculatedHours.toFixed(1)}h thực lĩnh`}
+                                                </div>
+                                            </div>
+                                            <textarea value={reason} onChange={(e) => setReason(e.target.value)} className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs h-20 resize-none outline-none font-medium text-slate-900 focus:bg-white focus:border-indigo-500" placeholder="Mô tả công việc thực hiện..."/>
+                                        </div>
+
+                                        <div className="flex gap-2.5 pt-1">
+                                            {editingRequestId && !isMultiSelectMode && (isAdmin || targetUserId === user.id) && (
+                                                <button type="button" onClick={() => setIsConfirmCancelOpen(true)} className="px-4 py-3 bg-rose-50 text-rose-600 rounded-xl hover:bg-rose-600 hover:text-white transition-all border border-rose-200"><Trash2 className="w-4 h-4"/></button>
+                                            )}
+                                            <button type="submit" disabled={isSubmitting || (calculatedHours <= 0 && !isMultiSelectMode)} className={`flex-1 py-3 text-white font-bold rounded-xl shadow-sm text-xs active:scale-[0.99] disabled:opacity-50 transition-all ${isNoel ? 'bg-[#0f4c3a] hover:bg-[#0b3b2d]' : isTet ? 'bg-red-600 hover:bg-red-700' : 'bg-indigo-600 hover:bg-indigo-700'}`}>
+                                                {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin mx-auto"/> : (editingRequestId && !isMultiSelectMode ? 'Lưu thay đổi tăng ca' : 'Xác nhận đăng ký tăng ca')}
+                                            </button>
+                                        </div>
+                                        {calculatedHours <= 0 && startTime && endTime && startTime >= endTime && !isMultiSelectMode && (
+                                            <p className="text-[11px] font-semibold text-rose-600 text-center">Giờ kết thúc phải lớn hơn giờ bắt đầu</p>
+                                        )}
+                                        {calculatedHours <= 0 && startTime && endTime && startTime < endTime && !isMultiSelectMode && (
+                                            <p className="text-[11px] font-semibold text-rose-600 text-center">Sau khi trừ giờ nghỉ, tổng giờ làm phải &gt; 0</p>
+                                        )}
+                                    </div>
+                                </form>
+                            </>
+                        ) : (
+                            /* CHẾ ĐỘ ĐĂNG KÝ NGHỈ / VỀ SỚM / ĐI MUỘN TRÊN LỊCH */
+                            <div className="space-y-4">
+                                {!isMultiSelectMode && dayAttendanceInModal.length > 0 && (
+                                    <div className="space-y-2">
+                                        <h4 className="text-xs font-bold text-slate-600">Đã đăng ký nghỉ / về sớm trong ngày ({dayAttendanceInModal.length})</h4>
+                                        <div className="space-y-1.5 max-h-44 overflow-y-auto no-scrollbar">
+                                            {dayAttendanceInModal.map((rec) => (
+                                                <div key={rec.id} className="flex items-center justify-between gap-2 p-2.5 bg-white rounded-xl border border-slate-200/80 text-xs">
+                                                    <div className="min-w-0">
+                                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                                            <span className="font-bold text-slate-900 truncate">{rec.user_name}</span>
+                                                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                                                rec.record_type === 'leave'
+                                                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                                    : rec.record_type === 'early'
+                                                                    ? 'bg-orange-50 text-orange-700 border-orange-200'
+                                                                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                                                            }`}>
+                                                                {RECORD_TYPE_LABELS[rec.record_type]}
+                                                            </span>
+                                                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                                                rec.status === 'pending'
+                                                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                                                    : rec.status === 'rejected'
+                                                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                            }`}>
+                                                                {ATTENDANCE_STATUS_LABELS[rec.status]}
+                                                            </span>
+                                                        </div>
+                                                        <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                                                            {rec.record_type === 'leave' ? `${SESSION_TYPE_LABELS[rec.session_type]} · ` : ''}
+                                                            {rec.start_time} – {rec.end_time} ({formatDurationVietnamese(rec.duration_hours)} / {formatSessionsVietnamese(rec.duration_sessions)})
+                                                            {rec.reason ? ` · ${rec.reason}` : ''}
+                                                        </p>
+                                                    </div>
+                                                    <div className="flex items-center gap-1 shrink-0">
+                                                        {isAdmin && rec.status === 'pending' && (
+                                                            <>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={processingAttId === rec.id}
+                                                                    onClick={() => handleApproveAttendanceRecord(rec, 'approved')}
+                                                                    className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
+                                                                >
+                                                                    Duyệt
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={processingAttId === rec.id}
+                                                                    onClick={() => handleApproveAttendanceRecord(rec, 'rejected')}
+                                                                    className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 text-[10px] font-bold transition-colors"
+                                                                >
+                                                                    Từ chối
+                                                                </button>
+                                                            </>
+                                                        )}
+                                                        {(isAdmin || (rec.user_id === user.id && rec.status === 'pending')) && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={deletingAttId === rec.id}
+                                                                onClick={() => handleDeleteAttendanceRecord(rec.id)}
+                                                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 shrink-0"
+                                                                title="Hủy đăng ký"
+                                                            >
+                                                                {deletingAttId === rec.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                                                            </button>
+                                                        )}
                                                     </div>
                                                 </div>
-                                                <div className={`text-[9px] font-bold px-1.5 py-0.5 rounded-lg transition-colors ${r.user_id === targetUserId ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600'}`}>{r.total_hours}h</div>
-                                            </div>
-                                        ))
-                                    )}
-                                </div>
-                            </div>
-                        )}
-
-                        {isAdmin && !isMultiSelectMode && (
-                            <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm space-y-4">
-                                <div className="flex items-center gap-2">
-                                    <Settings className="w-3.5 h-3.5 text-slate-400" />
-                                    <h4 className="text-[9px] font-extrabold uppercase tracking-widest text-slate-900">Thiết lập ngày công (Admin)</h4>
-                                </div>
-                                <div className="grid grid-cols-2 gap-3 relative">
-                                    <button 
-                                        type="button"
-                                        onClick={() => updateDayWorkingStatus(false)} 
-                                        className={`py-3 rounded-xl border-2 transition-all font-black text-[9px] uppercase tracking-widest shadow-sm ${ (isSelectedDayWorking === false) ? 'bg-rose-600 text-white border-rose-300' : 'bg-white text-slate-400 border-slate-100 hover:border-rose-200' }`}
-                                    >
-                                        NGÀY NGHỈ
-                                    </button>
-                                    <button 
-                                        type="button"
-                                        onClick={() => updateDayWorkingStatus(true)} 
-                                        className={`py-3 rounded-xl border-2 transition-all font-black text-[9px] uppercase tracking-widest shadow-sm ${ (isSelectedDayWorking === true) ? (isTet ? 'bg-red-600 border-red-300 text-white' : 'bg-indigo-600 border-indigo-300 text-white') : 'bg-white text-slate-400 border-slate-100 hover:border-indigo-200' }`}
-                                    >
-                                        NGÀY ĐI LÀM
-                                    </button>
-                                    {isConfigUpdating && (
-                                        <div className="absolute inset-0 bg-white/50 backdrop-blur-[1px] flex items-center justify-center rounded-xl">
-                                            <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />
+                                            ))}
                                         </div>
-                                    )}
-                                </div>
-                            </div>
-                        )}
+                                    </div>
+                                )}
 
-                        {!isMultiSelectMode ? (
-                            <div className={`p-4 rounded-2xl border flex items-center justify-between ${isSelectedDayWorking ? 'bg-indigo-50/30 border-indigo-100 text-indigo-700' : 'bg-rose-50/30 border-rose-100 text-rose-700'}`}>
-                                <div className="flex items-center gap-3">
-                                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${isSelectedDayWorking ? 'bg-indigo-100 text-indigo-600' : 'bg-rose-100 text-rose-600'}`}>
-                                        <CalendarIcon className="w-5 h-5" />
-                                    </div>
-                                    <div>
-                                        <p className="text-[10px] font-black uppercase tracking-[0.05em]">{isSelectedDayWorking ? 'Ngày đi làm' : 'Ngày nghỉ / Lễ'}</p>
-                                        <p className="text-[9px] font-medium opacity-60 italic leading-tight">{isSelectedDayWorking ? 'Tính giờ sau ca' : 'Tính toàn bộ thời gian'}</p>
-                                    </div>
-                                </div>
-                                <div className={`px-3 py-1.5 rounded-lg text-[9px] font-black border bg-white ${isSelectedDayWorking ? 'border-indigo-200' : 'border-rose-200'}`}>
-                                    {isSelectedDayWorking ? 'OT SAU CA' : 'OT CẢ NGÀY'}
-                                </div>
-                            </div>
-                        ) : (
-                            <div className="p-4 rounded-2xl border flex items-center justify-between bg-slate-50 border-slate-200 text-slate-700">
-                                <div className="flex items-center gap-3">
-                                    <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-slate-100 text-slate-600">
-                                        <CalendarIcon className="w-5 h-5" />
-                                    </div>
-                                    <div>
-                                        <p className="text-[10px] font-black uppercase tracking-[0.05em]">Đăng ký nhiều ngày</p>
-                                        <p className="text-[9px] font-medium opacity-60 italic leading-tight">Mỗi ngày sẽ tự động tính toán tổng giờ làm dựa trên ngày thường hay lễ</p>
-                                    </div>
-                                </div>
-                            </div>
-                        )}
-
-                        {(!isMultiSelectMode || selectedDates.length <= 1) && (
-                            <div className="bg-amber-50 p-4 rounded-xl border border-amber-100 mb-6">
-                                <p className="text-[10px] font-bold text-amber-800 uppercase flex items-center gap-2 mb-1">
-                                    <Info className="w-3 h-3" /> Cách tính giờ ({isSelectedDayWorking ? 'Sau ca' : 'Cả ngày'})
-                                </p>
-                                <p className="text-[9px] text-amber-700 leading-relaxed">
-                                    {isSelectedDayWorking 
-                                        ? "Ngày đi làm: OT sau 17:30 (T2-T6) hoặc 14:30 (T7). Nếu làm > 5h trừ 0.5h, > 8h trừ 1h."
-                                        : "Ngày nghỉ: Tính từ lúc bắt đầu đến kết thúc. Nếu làm > 4h trừ 0.5h, > 8h trừ 1h."}
-                                </p>
-                            </div>
-                        )}
-
-                        <form onSubmit={handleSubmit} className="space-y-4">
-                            <div className="bg-white p-5 md:p-6 rounded-[2rem] border border-slate-100 shadow-xl space-y-5">
-                                {isAdmin && (
-                                    <div className="space-y-2 relative">
-                                        <label className="text-[9px] font-extrabold text-slate-400 uppercase tracking-widest ml-1">Nhân sự thực hiện</label>
-                                        <div className="flex flex-col gap-2 relative">
+                                <form onSubmit={handleLeaveSubmit} className="bg-white p-4 md:p-5 rounded-2xl border border-slate-200/80 space-y-4">
+                                    {isAdmin && (
+                                        <div className="space-y-1.5 relative">
+                                            <label className="text-xs font-bold text-slate-600">Nhân sự ghi nhận</label>
                                             <div className="relative">
-                                                <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+                                                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
                                                 <input 
                                                     type="text" 
                                                     placeholder="Tìm tên hoặc mã nhân viên..."
@@ -1134,10 +1792,8 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                                         setEmpSearchTerm(e.target.value);
                                                         setIsEmployeeDropdownOpen(true);
                                                     }}
-                                                    onFocus={() => {
-                                                        setIsEmployeeDropdownOpen(true);
-                                                    }}
-                                                    className="w-full pl-10 pr-16 py-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold outline-none focus:bg-white focus:border-indigo-500 transition-all text-slate-900 shadow-sm"
+                                                    onFocus={() => setIsEmployeeDropdownOpen(true)}
+                                                    className="w-full pl-9 pr-14 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:bg-white focus:border-rose-400 text-slate-900"
                                                 />
                                                 {empSearchTerm && (
                                                     <button 
@@ -1146,7 +1802,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                                             setEmpSearchTerm('');
                                                             setIsEmployeeDropdownOpen(true);
                                                         }}
-                                                        className="absolute right-10 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-200 rounded-full transition-colors"
+                                                        className="absolute right-9 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 rounded-full"
                                                     >
                                                         <X className="w-3 h-3" />
                                                     </button>
@@ -1154,22 +1810,13 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                                 <button 
                                                     type="button"
                                                     onClick={() => setIsEmployeeDropdownOpen(!isEmployeeDropdownOpen)}
-                                                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 hover:bg-slate-100 rounded-lg text-slate-400 transition-transform active:scale-95"
+                                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 hover:bg-slate-100 rounded-lg text-slate-400"
                                                 >
                                                     <ChevronDown className={`w-4 h-4 transition-transform ${isEmployeeDropdownOpen ? 'rotate-180' : ''}`} />
                                                 </button>
-                                            </div>
-                                            
-                                            {/* DROPDOWN OPTIONS LIST */}
-                                            {isEmployeeDropdownOpen && (
-                                                <div className="absolute top-[100%] left-0 w-full bg-white border border-slate-200 rounded-2xl shadow-xl mt-1.5 z-[150] max-h-56 overflow-y-auto no-scrollbar py-2 animate-zoom-in">
-                                                    {allEmployees.filter(emp => 
-                                                        emp.name.toLowerCase().includes(empSearchTerm.toLowerCase()) || 
-                                                        emp.employee_id.toLowerCase().includes(empSearchTerm.toLowerCase())
-                                                    ).length === 0 ? (
-                                                        <div className="px-4 py-6 text-center text-slate-400 text-[10px] font-bold uppercase tracking-wider">Không tìm thấy thành viên</div>
-                                                    ) : (
-                                                        allEmployees
+                                                {isEmployeeDropdownOpen && (
+                                                    <div className="absolute top-[100%] left-0 w-full bg-white border border-slate-200 rounded-xl shadow-xl mt-1 z-[150] max-h-52 overflow-y-auto no-scrollbar py-1.5">
+                                                        {allEmployees
                                                             .filter(emp => 
                                                                 emp.name.toLowerCase().includes(empSearchTerm.toLowerCase()) || 
                                                                 emp.employee_id.toLowerCase().includes(empSearchTerm.toLowerCase())
@@ -1183,82 +1830,266 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                                                         setEmpSearchTerm(`${emp.name} • ${emp.employee_id}`);
                                                                         setIsEmployeeDropdownOpen(false);
                                                                     }}
-                                                                    className={`w-full px-4 py-3 text-left hover:bg-slate-50 transition-colors flex items-center justify-between border-b border-slate-50 last:border-none
-                                                                        ${emp.id === targetUserId ? 'bg-indigo-50/40 text-indigo-700 font-extrabold' : 'text-slate-700 font-bold'}`}
+                                                                    className={`w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-center justify-between border-b border-slate-50 last:border-none
+                                                                        ${emp.id === targetUserId ? 'bg-rose-50/60 text-rose-700 font-bold' : 'text-slate-700 font-medium'}`}
                                                                 >
                                                                     <div className="flex items-center gap-2.5">
-                                                                        <div className="w-6 h-6 rounded bg-slate-100 text-slate-700 flex items-center justify-center text-[10px] font-black uppercase">{emp.name.charAt(0)}</div>
+                                                                        <div className="w-6 h-6 rounded bg-slate-100 text-slate-700 flex items-center justify-center text-[11px] font-bold">{emp.name.charAt(0)}</div>
                                                                         <div className="flex flex-col">
-                                                                            <span className="text-[11px] uppercase leading-tight">{emp.name}</span>
-                                                                            <span className="text-[8px] text-slate-400 tracking-wider font-extrabold">{emp.employee_id}</span>
+                                                                            <span className="text-xs leading-tight">{emp.name}</span>
+                                                                            <span className="text-[10px] text-slate-400 font-mono">{emp.employee_id}</span>
                                                                         </div>
                                                                     </div>
-                                                                    {emp.id === targetUserId && <Check className="w-4 h-4 text-indigo-600 stroke-[3px]" />}
+                                                                    {emp.id === targetUserId && <Check className="w-4 h-4 text-rose-600" />}
                                                                 </button>
-                                                            ))
-                                                    )}
-                                                </div>
-                                            )}
+                                                            ))}
+                                                    </div>
+                                                )}
+                                            </div>
                                         </div>
-                                    </div>
-                                )}
-
-                                <div className="grid grid-cols-2 gap-3 md:gap-4">
-                                    <div className="space-y-1.5">
-                                        <label className="block text-[9px] font-extrabold text-slate-400 uppercase tracking-widest ml-1">Giờ bắt đầu</label>
-                                        <input type="time" required value={startTime} onChange={(e) => setStartTime(e.target.value)} className="w-full px-3.5 py-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-indigo-500 transition-all shadow-inner"/>
-                                    </div>
-                                    <div className="space-y-1.5">
-                                        <label className="block text-[9px] font-extrabold text-slate-400 uppercase tracking-widest ml-1">Giờ kết thúc</label>
-                                        <input type="time" required value={endTime} onChange={(e) => setEndTime(e.target.value)} className="w-full px-3.5 py-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-indigo-500 transition-all shadow-inner"/>
-                                    </div>
-                                </div>
-
-                                <div className="space-y-2.5">
-                                    <div className="flex justify-between items-center px-1">
-                                        <label className="text-[9px] font-extrabold text-slate-400 uppercase tracking-widest">Nội dung công việc (Không bắt buộc)</label>
-                                        <div className={`text-[9px] font-black px-2.5 py-1 rounded-lg border shadow-sm flex items-center gap-1.5 ${isTet ? 'bg-red-50 text-red-600 border-red-100' : 'bg-indigo-50 text-indigo-700 border-indigo-100'}`}>
-                                            <Timer className="w-3 h-3" />
-                                            {isMultiSelectMode && selectedDates.length > 1 ? 'Tính theo ngày thực tế' : `${calculatedHours.toFixed(1)}h thực lĩnh`}
-                                        </div>
-                                    </div>
-                                    <textarea value={reason} onChange={(e) => setReason(e.target.value)} className="w-full p-4 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] md:text-sm h-20 resize-none outline-none font-medium text-slate-900 focus:bg-white focus:border-indigo-500 transition-all shadow-inner" placeholder="Mô tả công việc thực hiện..."/>
-                                </div>
-
-                                <div className="flex gap-3 pt-2">
-                                    {editingRequestId && !isMultiSelectMode && (isAdmin || targetUserId === user.id) && (
-                                        <button type="button" onClick={() => setIsConfirmCancelOpen(true)} className="p-4 bg-rose-50 text-rose-600 rounded-xl hover:bg-rose-600 hover:text-white transition-all active:scale-90 border border-rose-100"><Trash2 className="w-5 h-5"/></button>
                                     )}
-                                    <button type="submit" disabled={isSubmitting || (calculatedHours <= 0 && !isMultiSelectMode)} className={`flex-1 py-4 text-white font-bold rounded-xl shadow-lg text-[10px] tracking-widest uppercase active:scale-[0.98] disabled:opacity-50 transition-all ${isTet ? 'bg-red-600 hover:bg-red-700' : 'bg-indigo-600 hover:bg-indigo-700'}`}>
-                                        {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin mx-auto"/> : (editingRequestId && !isMultiSelectMode ? 'Lưu thay đổi' : 'Xác nhận đăng ký')}
+
+                                    {/* 3-WAY TYPE SELECTOR */}
+                                    <div className="space-y-1.5">
+                                        <label className="text-xs font-bold text-slate-600">Hình thức ghi nhận</label>
+                                        <div className="grid grid-cols-3 gap-2">
+                                            {([
+                                                { id: 'leave', label: 'Đăng ký nghỉ', icon: CalendarOff, activeClass: 'bg-rose-600 text-white border-rose-600' },
+                                                { id: 'early', label: 'Về sớm', icon: LogOut, activeClass: 'bg-orange-600 text-white border-orange-600' },
+                                                { id: 'late', label: 'Đi muộn', icon: LogIn, activeClass: 'bg-amber-600 text-white border-amber-600' },
+                                            ] as const).map((item) => {
+                                                const Icon = item.icon;
+                                                const active = leaveRecordType === item.id;
+                                                return (
+                                                    <button
+                                                        key={item.id}
+                                                        type="button"
+                                                        onClick={() => handleLeaveTypeSwitch(item.id)}
+                                                        className={`py-2.5 px-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                                                            active ? item.activeClass : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                                                        }`}
+                                                    >
+                                                        <Icon className="w-3.5 h-3.5" />
+                                                        {item.label}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+
+                                    {leaveRecordType === 'leave' ? (
+                                        <div className="space-y-2.5">
+                                            <label className="text-xs font-bold text-slate-600">Thời lượng nghỉ</label>
+                                            <div className="grid grid-cols-2 gap-2">
+                                                {([
+                                                    { id: 'full_day', label: 'Cả ngày', sub: '1 buổi · 8.5h', start: '08:00', end: '17:30' },
+                                                    { id: 'morning', label: 'Buổi sáng', sub: '0.5 buổi · 4h', start: '08:00', end: '12:00' },
+                                                    { id: 'afternoon', label: 'Buổi chiều', sub: '0.5 buổi · 4.5h', start: '13:00', end: '17:30' },
+                                                    { id: 'hours', label: 'Nghỉ theo giờ', sub: 'Tự chọn khung giờ', start: '14:00', end: '16:00' },
+                                                ] as const).map((opt) => (
+                                                    <button
+                                                        key={opt.id}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setLeaveSessionType(opt.id);
+                                                            setLeaveStartTime(opt.start);
+                                                            setLeaveEndTime(opt.end);
+                                                        }}
+                                                        className={`p-2.5 rounded-xl border text-left transition-all ${
+                                                            leaveSessionType === opt.id
+                                                                ? 'bg-rose-50 border-rose-400 text-rose-900 ring-1 ring-rose-300'
+                                                                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white'
+                                                        }`}
+                                                    >
+                                                        <div className="text-xs font-bold">{opt.label}</div>
+                                                        <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">{opt.sub}</div>
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className="space-y-2">
+                                            <label className="text-xs font-bold text-slate-600">Chọn nhanh thời lượng</label>
+                                            <div className="grid grid-cols-4 gap-2">
+                                                {([
+                                                    { label: '15 phút', start: leaveRecordType === 'late' ? '08:00' : '17:15', end: leaveRecordType === 'late' ? '08:15' : '17:30' },
+                                                    { label: '30 phút', start: leaveRecordType === 'late' ? '08:00' : '17:00', end: leaveRecordType === 'late' ? '08:30' : '17:30' },
+                                                    { label: '1 tiếng', start: leaveRecordType === 'late' ? '08:00' : '16:30', end: leaveRecordType === 'late' ? '09:00' : '17:30' },
+                                                    { label: '2 tiếng', start: leaveRecordType === 'late' ? '08:00' : '15:30', end: leaveRecordType === 'late' ? '10:00' : '17:30' },
+                                                ]).map((preset) => (
+                                                    <button
+                                                        key={preset.label}
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setLeaveStartTime(preset.start);
+                                                            setLeaveEndTime(preset.end);
+                                                        }}
+                                                        className={`py-2 rounded-xl border text-xs font-bold transition-all tabular-nums ${
+                                                            leaveStartTime === preset.start && leaveEndTime === preset.end
+                                                                ? 'bg-slate-900 text-white border-slate-900'
+                                                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-white'
+                                                        }`}
+                                                    >
+                                                        {preset.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {(leaveRecordType !== 'leave' || leaveSessionType === 'hours') && (
+                                        <div className="grid grid-cols-2 gap-3">
+                                            <div className="space-y-1">
+                                                <label className="block text-xs font-bold text-slate-600">
+                                                    {leaveRecordType === 'late' ? 'Giờ vào quy định' : 'Từ giờ'}
+                                                </label>
+                                                <input
+                                                    type="time"
+                                                    required
+                                                    value={leaveStartTime}
+                                                    onChange={(e) => setLeaveStartTime(e.target.value)}
+                                                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 outline-none focus:bg-white focus:border-rose-400 tabular-nums"
+                                                />
+                                            </div>
+                                            <div className="space-y-1">
+                                                <label className="block text-xs font-bold text-slate-600">
+                                                    {leaveRecordType === 'late' ? 'Giờ thực tế đến' : 'Đến giờ'}
+                                                </label>
+                                                <input
+                                                    type="time"
+                                                    required
+                                                    value={leaveEndTime}
+                                                    onChange={(e) => setLeaveEndTime(e.target.value)}
+                                                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 outline-none focus:bg-white focus:border-rose-400 tabular-nums"
+                                                />
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {/* CALCULATED SUMMARY */}
+                                    <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs">
+                                        <span className="text-slate-600 font-semibold">Quy đổi tự động</span>
+                                        <span className="font-extrabold text-slate-900 font-mono tabular-nums">
+                                            {formatDurationVietnamese(calculatedLeaveDuration.hours)} · {formatSessionsVietnamese(calculatedLeaveDuration.sessions)}
+                                        </span>
+                                    </div>
+
+                                    {isAdmin && leaveRecordType === 'leave' && (
+                                        <label
+                                            className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                                                leaveIsUnexcused
+                                                    ? 'bg-red-50 border-red-300 text-red-900'
+                                                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100/70'
+                                            }`}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                checked={leaveIsUnexcused}
+                                                onChange={(e) => setLeaveIsUnexcused(e.target.checked)}
+                                                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600 focus:ring-red-500"
+                                            />
+                                            <div className="text-xs leading-snug">
+                                                <div className="font-bold">Nghỉ không phép (-1 điểm)</div>
+                                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                                    Áp dụng trừ 1 điểm trực tiếp vào bảng xếp loại A/B/C (thang 12).
+                                                </div>
+                                            </div>
+                                        </label>
+                                    )}
+
+                                    <div className="space-y-1.5">
+                                        <label className="text-xs font-bold text-slate-600">Lý do (việc gia đình, khám bệnh, kẹt xe...)</label>
+                                        <textarea
+                                            value={leaveReason}
+                                            onChange={(e) => setLeaveReason(e.target.value)}
+                                            className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs h-20 resize-none outline-none font-medium text-slate-900 focus:bg-white focus:border-rose-400"
+                                            placeholder="Nhập ngắn gọn lý do xin nghỉ / về sớm / đi muộn..."
+                                        />
+                                    </div>
+
+                                    {isAdmin ? (
+                                        <div className="space-y-1.5">
+                                            <label className="text-xs font-bold text-slate-600">Trạng thái phê duyệt</label>
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setLeaveSubmitStatus('approved')}
+                                                    className={`py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                                                        leaveSubmitStatus === 'approved'
+                                                            ? 'bg-emerald-50 border-emerald-400 text-emerald-800 ring-1 ring-emerald-300'
+                                                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-white'
+                                                    }`}
+                                                >
+                                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                                    Phê duyệt luôn
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setLeaveSubmitStatus('pending')}
+                                                    className={`py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                                                        leaveSubmitStatus === 'pending'
+                                                            ? 'bg-amber-50 border-amber-400 text-amber-800 ring-1 ring-amber-300'
+                                                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-white'
+                                                    }`}
+                                                >
+                                                    <Clock className="w-3.5 h-3.5" />
+                                                    Chờ phê duyệt
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200/80 text-[11px] font-medium text-amber-800 flex items-center gap-2">
+                                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                                            Yêu cầu sẽ được gửi tới Admin để phê duyệt trước khi tính vào bảng công tháng.
+                                        </div>
+                                    )}
+
+                                    <button
+                                        type="submit"
+                                        disabled={isSubmitting || calculatedLeaveDuration.hours <= 0}
+                                        className={`w-full py-3 text-white font-bold rounded-xl shadow-sm text-xs transition-all active:scale-[0.99] disabled:opacity-50 ${
+                                            isAdmin && leaveSubmitStatus === 'approved'
+                                                ? 'bg-emerald-600 hover:bg-emerald-700'
+                                                : 'bg-rose-600 hover:bg-rose-700'
+                                        }`}
+                                    >
+                                        {isSubmitting ? (
+                                            <Loader2 className="w-4 h-4 animate-spin mx-auto" />
+                                        ) : (
+                                            `${
+                                                isAdmin
+                                                    ? leaveSubmitStatus === 'approved'
+                                                        ? 'Phê duyệt luôn'
+                                                        : 'Lưu chờ duyệt'
+                                                    : 'Gửi duyệt'
+                                            } ${RECORD_TYPE_LABELS[leaveRecordType]}${isMultiSelectMode && selectedDates.length > 1 ? ` (${selectedDates.length} ngày)` : ''}`
+                                        )}
                                     </button>
-                                </div>
-                                {calculatedHours <= 0 && startTime && endTime && startTime >= endTime && !isMultiSelectMode && (
-                                    <p className="text-[8px] font-bold text-rose-500 uppercase text-center mt-1 italic">Giờ kết thúc phải lớn hơn giờ bắt đầu</p>
-                                )}
-                                {calculatedHours <= 0 && startTime && endTime && startTime < endTime && !isMultiSelectMode && (
-                                    <p className="text-[8px] font-bold text-rose-500 uppercase text-center mt-1 italic">Sau khi trừ giờ nghỉ, tổng giờ làm phải &gt; 0</p>
-                                )}
+                                </form>
                             </div>
-                        </form>
+                        )}
                     </div>
                 </div>
-            </div>
+            </div>,
+            document.body
         )}
 
         {/* CONFIRMATION DELETE */}
-        {isConfirmCancelOpen && (
-            <div className="fixed inset-0 bg-slate-900/90 z-[120] flex items-center justify-center p-6 backdrop-blur-xl animate-fade-in">
-                <div className="bg-white rounded-[2rem] shadow-2xl w-full max-w-sm overflow-hidden animate-zoom-in p-10 text-center border border-white/20">
-                    <div className="w-20 h-20 bg-rose-50 text-rose-600 mx-auto mb-6 rounded-3xl flex items-center justify-center shadow-md rotate-12"><Trash2 className="w-8 h-8" /></div>
-                    <h3 className="text-xl font-extrabold text-slate-900 mb-2 uppercase tracking-tight">Hủy bỏ?</h3>
-                    <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest mb-10 px-2 leading-relaxed">Dữ liệu sẽ bị xóa vĩnh viễn khỏi kho lưu trữ hệ thống.</p>
-                    <div className="flex flex-col gap-3">
-                        <button onClick={handleCancelRequest} disabled={isDeleting} className="w-full py-4 bg-rose-600 text-white font-bold rounded-xl text-[10px] uppercase tracking-widest shadow-lg shadow-rose-200 active:scale-95 transition-all">XÁC NHẬN XÓA</button>
-                        <button onClick={() => setIsConfirmCancelOpen(false)} className="w-full py-4 bg-slate-100 text-slate-500 font-bold rounded-xl text-[10px] uppercase tracking-widest active:scale-95 transition-all">QUAY LẠI</button>
+        {isConfirmCancelOpen && createPortal(
+            <div className="fixed inset-0 bg-slate-900/80 z-[125] flex items-center justify-center p-6 pt-12 backdrop-blur-md animate-fade-in">
+                <div className="bg-white rounded-[2rem] shadow-2xl w-full max-w-sm overflow-hidden animate-zoom-in p-8 text-center border border-slate-200">
+                    <div className="w-16 h-16 bg-rose-50 text-rose-600 mx-auto mb-5 rounded-2xl flex items-center justify-center"><Trash2 className="w-7 h-7" /></div>
+                    <h3 className="text-lg font-extrabold text-slate-900 mb-2">Xóa đăng ký tăng ca?</h3>
+                    <p className="text-xs text-slate-500 font-medium mb-7 px-2 leading-relaxed">Dữ liệu tăng ca của ngày này sẽ bị xóa vĩnh viễn khỏi hệ thống.</p>
+                    <div className="flex flex-col gap-2.5">
+                        <button type="button" onClick={handleCancelRequest} disabled={isDeleting} className="w-full py-3.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs shadow-sm active:scale-95 transition-all">
+                            {isDeleting ? 'Đang xóa...' : 'Xác nhận xóa'}
+                        </button>
+                        <button type="button" onClick={() => setIsConfirmCancelOpen(false)} className="w-full py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-xl text-xs active:scale-95 transition-all">Quay lại</button>
                     </div>
                 </div>
-            </div>
+            </div>,
+            document.body
         )}
 
         <DutyManager

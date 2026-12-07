@@ -13,7 +13,10 @@ import {
 
 export const EmployeeList: React.FC = () => {
   const { data: employeesData, isLoading: employeesLoading, refetch: refetchEmployees } = useEmployeesQuery();
-  const employees = employeesData || [];
+  const employees = useMemo(
+    () => (employeesData || []).filter((emp) => emp.employee_id?.trim().toUpperCase() !== 'VT001'),
+    [employeesData]
+  );
   const loading = employeesLoading && employees.length === 0;
   const [searchTerm, setSearchTerm] = useState('');
   

@@ -11,6 +11,7 @@ import { ToolInventory } from './src/components/tools/ToolInventory';
 import { RequestManager } from './src/components/requests/RequestManager';
 import { HistoryLog } from './src/components/history/HistoryLog';
 import { OvertimeRegistration } from './src/components/overtime/OvertimeRegistration';
+import { AttendanceTracking } from './src/components/attendance/AttendanceTracking';
 import { SupplyProcurement } from './src/components/supplies/SupplyProcurement';
 import { generateManagerInsight } from './src/services/geminiService';
 import { Bot, X, Send, Menu, Snowflake, Sparkles } from 'lucide-react';
@@ -119,6 +120,7 @@ const MainLayout: React.FC<{ children: React.ReactNode; user: User; onLogout: ()
   const pendingBorrowCount = badgeData?.pendingBorrowCount || 0;
   const pendingOTCount = badgeData?.pendingOTCount || 0;
   const pendingSupplyCount = badgeData?.pendingSupplyCount || 0;
+  const pendingAttendanceCount = badgeData?.pendingAttendanceCount || 0;
 
   const festiveClass = theme === 'noel' ? 'festive-christmas' : (theme === 'tet' ? 'festive-tet' : 'festive-default');
 
@@ -171,6 +173,7 @@ const MainLayout: React.FC<{ children: React.ReactNode; user: User; onLogout: ()
           pendingBorrowCount={pendingBorrowCount}
           pendingOTCount={pendingOTCount}
           pendingSupplyCount={pendingSupplyCount}
+          pendingAttendanceCount={pendingAttendanceCount}
         />
         
         {isSidebarOpen && (
@@ -364,6 +367,10 @@ const App: React.FC = () => {
 
           <Route path="/overtime" element={
               user ? <MainLayout user={user} onLogout={handleLogout}><OvertimeRegistration user={user} /></MainLayout> : <Navigate to="/login" />
+          } />
+
+          <Route path="/attendance" element={
+              user ? <MainLayout user={user} onLogout={handleLogout}><AttendanceTracking user={user} /></MainLayout> : <Navigate to="/login" />
           } />
 
           <Route path="/supplies" element={

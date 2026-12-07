@@ -14,7 +14,8 @@ import {
   Gift,
   Coins,
   ChevronRight,
-  ShoppingBag
+  ShoppingBag,
+  CalendarOff
 } from 'lucide-react';
 import { ThemeContext } from '../../../App';
 
@@ -28,6 +29,7 @@ interface SidebarProps {
   pendingBorrowCount?: number;
   pendingOTCount?: number;
   pendingSupplyCount?: number;
+  pendingAttendanceCount?: number;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({ 
@@ -39,7 +41,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onClose,
   pendingBorrowCount = 0,
   pendingOTCount = 0,
-  pendingSupplyCount = 0
+  pendingSupplyCount = 0,
+  pendingAttendanceCount = 0
 }) => {
   const { theme } = useContext(ThemeContext);
   const isDefault = theme === 'default';
@@ -54,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'supplies', label: 'Đồng phục & VPP', icon: ShoppingBag, path: '/supplies', roles: ['admin', 'manager', 'employee', 'user'], badge: pendingSupplyCount },
     { id: 'history', label: 'Lịch sử', icon: History, path: '/history', roles: ['admin', 'manager', 'employee', 'user'] },
     { id: 'overtime', label: 'Tăng ca', icon: Clock, path: '/overtime', roles: ['admin', 'manager', 'employee', 'user'], badge: pendingOTCount }, 
+    { id: 'attendance', label: 'Đi muộn / Về sớm', icon: CalendarOff, path: '/attendance', roles: ['admin', 'manager', 'employee', 'user'], badge: pendingAttendanceCount },
   ];
 
   const filteredItems = menuItems.filter(item => item.roles.includes(userRole));
