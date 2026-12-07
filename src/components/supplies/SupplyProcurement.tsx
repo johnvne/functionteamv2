@@ -121,6 +121,7 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
   const [editUnit, setEditUnit] = useState('Cái');
   const [editMonth, setEditMonth] = useState('');
   const [editStatus, setEditStatus] = useState<SupplyRequestStatus>('pending');
+  const [editCompletedDate, setEditCompletedDate] = useState('');
   const [editReason, setEditReason] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
 
@@ -340,6 +341,28 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
     }
   };
 
+  const toDateInputValue = (iso?: string): string => {
+    if (!iso) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const formatDateVN = (iso?: string): string => {
+    if (!iso) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      const [y, m, d] = iso.split('-');
+      return `${d}/${m}/${y}`;
+    }
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('vi-VN');
+  };
+
   // Admin Edit Handlers
   const openEditModal = (req: SupplyRequest) => {
     setEditingReq(req);
@@ -349,6 +372,7 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
     setEditUnit(req.unit);
     setEditMonth(req.target_month);
     setEditStatus(req.status);
+    setEditCompletedDate(toDateInputValue(req.completed_at || (req.status === 'completed' ? req.approved_at : '')));
     setEditReason(req.reason || '');
   };
 
@@ -362,6 +386,15 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
 
     setIsSavingEdit(true);
     try {
+      let nextCompletedAt: string | undefined = undefined;
+      if (editStatus === 'completed') {
+        if (editCompletedDate) {
+          nextCompletedAt = new Date(`${editCompletedDate}T12:00:00`).toISOString();
+        } else {
+          nextCompletedAt = editingReq.completed_at || new Date().toISOString();
+        }
+      }
+
       const updated: SupplyRequest = {
         ...editingReq,
         item_name: editItemName.trim(),
@@ -370,6 +403,7 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
         unit: editUnit.trim() || 'Cái',
         target_month: editMonth.trim() || editingReq.target_month,
         status: editStatus,
+        completed_at: nextCompletedAt,
         reason: editReason.trim(),
       };
       await supplyService.updateRequest(updated, user.name);
@@ -570,7 +604,11 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
       'Ghi chú': r.reason || '',
       'Trạng thái': statusVi[r.status],
       'Người duyệt': r.approved_by || r.rejected_by || '-',
-      'Ngày gửi': new Date(r.created_at).toLocaleDateString('vi-VN'),
+      'Ngày đề nghị': formatDateVN(r.created_at),
+      'Ngày đã cấp / mua':
+        r.status === 'completed' && (r.completed_at || r.approved_at)
+          ? formatDateVN(r.completed_at || r.approved_at)
+          : '-',
     }));
 
     const ws = XLSX.utils.json_to_sheet(rows);
@@ -587,7 +625,8 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
       { wch: 28 },
       { wch: 16 },
       { wch: 18 },
-      { wch: 13 },
+      { wch: 14 },
+      { wch: 16 },
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, mainTab === 'uniform' ? 'Dong_phuc' : 'VPP_Thiet_bi');
@@ -1227,7 +1266,7 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
                     <th className="py-3 px-5">Vật phẩm & Ghi chú</th>
                     <th className="py-3 px-4">Người đề nghị</th>
                     <th className="py-3 px-4 text-right">Số lượng</th>
-                    <th className="py-3 px-4">Kỳ / Ngày gửi</th>
+                    <th className="py-3 px-4">Kỳ / Ngày đề nghị</th>
                     <th className="py-3 px-4">Trạng thái</th>
                     <th className="py-3 px-5 text-right">Thao tác</th>
                   </tr>
@@ -1235,6 +1274,8 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {paginatedRequests.map((req) => {
                     const isSelf = req.user_id === user.id;
+                    const completedDateStr =
+                      req.status === 'completed' ? formatDateVN(req.completed_at || req.approved_at) : '';
                     return (
                       <tr key={req.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="py-3.5 px-5 max-w-[300px]">
@@ -1272,17 +1313,28 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
 
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           <div className="font-semibold text-slate-800">{formatMonthLabel(req.target_month)}</div>
-                          <div className="text-[11px] text-slate-400 tabular-nums">
-                            {new Date(req.created_at).toLocaleDateString('vi-VN')}
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            Đề nghị: {formatDateVN(req.created_at)}
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4">
+                        <td className="py-3.5 px-4 whitespace-nowrap">
                           {renderStatusBadge(req.status)}
                           {req.approved_by && (
-                            <div className="text-[11px] text-slate-400 mt-1">
+                            <div className="text-[11px] text-slate-500 mt-1">
                               {req.is_self_approved ? 'Tự duyệt: ' : 'Duyệt: '}
-                              {req.approved_by}
+                              <span className="font-semibold text-slate-700">{req.approved_by}</span>
+                            </div>
+                          )}
+                          {req.status === 'rejected' && req.rejected_by && !req.approved_by && (
+                            <div className="text-[11px] text-rose-600 mt-1">
+                              Từ chối: {req.rejected_by}
+                            </div>
+                          )}
+                          {completedDateStr && (
+                            <div className="text-[11px] text-emerald-700 font-semibold mt-0.5 tabular-nums">
+                              {req.category === 'uniform' ? 'Ngày cấp: ' : 'Ngày cấp/mua: '}
+                              {completedDateStr}
                             </div>
                           )}
                         </td>
@@ -1384,8 +1436,28 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
                       <span aria-hidden="true">·</span>
                       <span>{formatMonthLabel(req.target_month)}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">{new Date(req.created_at).toLocaleDateString('vi-VN')}</span>
+                      <span className="tabular-nums">Đề nghị: {formatDateVN(req.created_at)}</span>
                     </div>
+
+                    {(req.approved_by || (req.status === 'completed' && (req.completed_at || req.approved_at))) && (
+                      <div className="text-[11px] flex items-center gap-2 flex-wrap tabular-nums">
+                        {req.approved_by && (
+                          <span className="text-slate-500">
+                            {req.is_self_approved ? 'Tự duyệt: ' : 'Duyệt: '}
+                            <strong className="text-slate-700">{req.approved_by}</strong>
+                          </span>
+                        )}
+                        {req.status === 'completed' && (req.completed_at || req.approved_at) && (
+                          <>
+                            {req.approved_by && <span className="text-slate-300" aria-hidden="true">·</span>}
+                            <span className="text-emerald-700 font-semibold">
+                              {req.category === 'uniform' ? 'Ngày cấp: ' : 'Ngày cấp/mua: '}
+                              {formatDateVN(req.completed_at || req.approved_at)}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    )}
 
                     {req.reason && <p className="text-xs text-slate-500">{req.reason}</p>}
 
@@ -1943,7 +2015,13 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Trạng thái</label>
                   <select
                     value={editStatus}
-                    onChange={(e) => setEditStatus(e.target.value as SupplyRequestStatus)}
+                    onChange={(e) => {
+                      const next = e.target.value as SupplyRequestStatus;
+                      setEditStatus(next);
+                      if (next === 'completed' && !editCompletedDate) {
+                        setEditCompletedDate(toDateInputValue(new Date().toISOString()));
+                      }
+                    }}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none"
                   >
                     <option value="pending">Chờ duyệt</option>
@@ -1953,6 +2031,20 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
                   </select>
                 </div>
               </div>
+
+              {editStatus === 'completed' && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {editingReq.category === 'uniform' ? 'Ngày đã cấp' : 'Ngày đã cấp / mua'}
+                  </label>
+                  <input
+                    type="date"
+                    value={editCompletedDate}
+                    onChange={(e) => setEditCompletedDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-emerald-50/50 border border-emerald-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-emerald-400 tabular-nums"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Ghi chú / Lý do</label>
