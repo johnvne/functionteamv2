@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import {
   User,
   AttendanceGrade,
+  AttendanceLeaveCategory,
   AttendanceRecord,
   AttendanceRecordType,
   AttendanceSessionType,
@@ -22,6 +23,8 @@ import {
   calculateAttendanceDuration,
   formatDurationVietnamese,
   formatSessionsVietnamese,
+  getAttendanceRecordLabel,
+  LEAVE_CATEGORY_LABELS,
   MAX_ATTENDANCE_SCORE,
   RECORD_TYPE_LABELS,
   SESSION_TYPE_LABELS,
@@ -114,7 +117,9 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
   const [activeTab, setActiveTab] = useState<AdminTab>(isAdmin ? 'pending' : 'logs');
   const [timeScope, setTimeScope] = useState<TimeScope>('today');
   const [watchlistSort, setWatchlistSort] = useState<WatchlistSort>('total_hours_desc');
-  const [logTypeFilter, setLogTypeFilter] = useState<'all' | AttendanceRecordType>('all');
+  const [logTypeFilter, setLogTypeFilter] = useState<
+    'all' | AttendanceRecordType | `leave:${AttendanceLeaveCategory}`
+  >('all');
   const [logStatusFilter, setLogStatusFilter] = useState<'all' | AttendanceStatus>('all');
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -159,6 +164,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(null);
   const [modalType, setModalType] = useState<AttendanceRecordType>('early');
+  const [modalLeaveCategory, setModalLeaveCategory] = useState<AttendanceLeaveCategory>('annual');
   const [modalSession, setModalSession] = useState<AttendanceSessionType>('full_day');
   const [modalDate, setModalDate] = useState(getTodayStr());
   const [modalStartTime, setModalStartTime] = useState('16:30');
@@ -244,13 +250,22 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
     });
   }, [employeeSummaries, watchlistSort, searchTerm]);
 
+  const matchesTypeFilter = (rec: AttendanceRecord): boolean => {
+    if (logTypeFilter === 'all') return true;
+    if (logTypeFilter.startsWith('leave:')) {
+      const targetCat = logTypeFilter.slice('leave:'.length) as AttendanceLeaveCategory;
+      return rec.record_type === 'leave' && (rec.leave_category || 'annual') === targetCat;
+    }
+    return rec.record_type === logTypeFilter;
+  };
+
   // All pending requests across all dates (for Admin approval queue — no date/month/year filtering)
   const pendingApprovalRecords = useMemo(() => {
     const allPending = allRecords.filter((r) => r.status === 'pending');
     if (!searchTerm.trim() && logTypeFilter === 'all') return allPending;
     const q = searchTerm.trim().toLowerCase();
     return allPending.filter((rec) => {
-      if (logTypeFilter !== 'all' && rec.record_type !== logTypeFilter) return false;
+      if (!matchesTypeFilter(rec)) return false;
       if (!q) return true;
       return (
         rec.user_name.toLowerCase().includes(q) ||
@@ -268,7 +283,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
   // Filtered log records
   const filteredLogs = useMemo(() => {
     return scopedRecords.filter((rec) => {
-      if (logTypeFilter !== 'all' && rec.record_type !== logTypeFilter) return false;
+      if (!matchesTypeFilter(rec)) return false;
       if (logStatusFilter !== 'all' && rec.status !== logStatusFilter) return false;
       if (isAdmin && selectedEmployeeId !== 'all' && rec.user_id !== selectedEmployeeId) return false;
       if (searchTerm.trim()) {
@@ -424,6 +439,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
   const openCreateModal = (presetType: AttendanceRecordType = 'early', presetUserId?: string) => {
     setEditingRecord(null);
     applyTypeDefaults(presetType);
+    setModalLeaveCategory('annual');
     setModalDate(getTodayStr());
     setModalTargetUserId(presetUserId || user.id);
     setModalReason('');
@@ -435,6 +451,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
   const openEditModal = (rec: AttendanceRecord) => {
     setEditingRecord(rec);
     setModalType(rec.record_type);
+    setModalLeaveCategory(rec.leave_category || 'annual');
     setModalSession(rec.session_type);
     setModalDate(rec.date);
     setModalStartTime(rec.start_time || '08:00');
@@ -468,6 +485,8 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
 
     setIsSubmitting(true);
     try {
+      const effectiveUnexcused =
+        modalType === 'leave' && modalLeaveCategory === 'annual' && isAdmin ? modalIsUnexcused : false;
       if (editingRecord) {
         await attendanceService.updateRecord({
           ...editingRecord,
@@ -476,13 +495,14 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
           employee_id: reqEmpId,
           date: modalDate,
           record_type: modalType,
+          leave_category: modalType === 'leave' ? modalLeaveCategory : undefined,
           session_type: modalType === 'leave' ? modalSession : 'hours',
           start_time: computedDuration.start_time,
           end_time: computedDuration.end_time,
           duration_hours: computedDuration.hours,
           duration_sessions: computedDuration.sessions,
           reason: modalReason.trim(),
-          is_unexcused: modalType === 'leave' && isAdmin ? modalIsUnexcused : Boolean(editingRecord.is_unexcused),
+          is_unexcused: isAdmin ? effectiveUnexcused : Boolean(editingRecord.is_unexcused),
           status: isAdmin ? modalStatus : editingRecord.status,
           approved_by: isAdmin ? user.name : editingRecord.approved_by,
         });
@@ -496,13 +516,14 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
             employee_id: reqEmpId,
             date: modalDate,
             record_type: modalType,
+            leave_category: modalType === 'leave' ? modalLeaveCategory : undefined,
             session_type: modalType === 'leave' ? modalSession : 'hours',
             start_time: computedDuration.start_time,
             end_time: computedDuration.end_time,
             duration_hours: computedDuration.hours,
             duration_sessions: computedDuration.sessions,
             reason: modalReason.trim(),
-            is_unexcused: modalType === 'leave' && isAdmin ? modalIsUnexcused : false,
+            is_unexcused: effectiveUnexcused,
             status: nextStatus,
             approved_by: isAdmin && nextStatus !== 'pending' ? user.name : undefined,
           },
@@ -661,7 +682,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
       Ngày: formatDateVN(r.date),
       'Mã NV': r.employee_id,
       'Họ và tên': r.user_name,
-      'Phân loại': r.record_type === 'leave' && r.is_unexcused ? 'Nghỉ không xin phép' : RECORD_TYPE_LABELS[r.record_type],
+      'Phân loại': getAttendanceRecordLabel(r),
       'Hình thức': r.record_type === 'leave' ? SESSION_TYPE_LABELS[r.session_type] : 'Theo giờ',
       'Khung giờ': r.start_time && r.end_time ? `${r.start_time} - ${r.end_time}` : '-',
       'Số buổi': r.duration_sessions,
@@ -718,16 +739,37 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
     }
   };
 
-  const renderTypeTag = (type: AttendanceRecordType, isUnexcused?: boolean) => {
-    if (type === 'leave' && isUnexcused) {
+  const renderTypeTag = (
+    type: AttendanceRecordType,
+    isUnexcused?: boolean,
+    leaveCategory?: AttendanceLeaveCategory
+  ) => {
+    if (type === 'leave') {
+      if (isUnexcused) {
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold border whitespace-nowrap bg-rose-600 text-white border-rose-700">
+            <AlertTriangle className="w-3.5 h-3.5" />
+            Không xin phép
+          </span>
+        );
+      }
+      const cat = leaveCategory || 'annual';
+      const leaveStyles: Record<AttendanceLeaveCategory, string> = {
+        annual: 'bg-rose-50 text-rose-700 border-rose-200',
+        sick: 'bg-violet-50 text-violet-700 border-violet-200',
+        child_sick: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200',
+        maternity: 'bg-teal-50 text-teal-700 border-teal-200',
+      };
       return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold border whitespace-nowrap bg-rose-600 text-white border-rose-700">
-          <AlertTriangle className="w-3.5 h-3.5" />
-          Không xin phép
+        <span
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border whitespace-nowrap ${leaveStyles[cat]}`}
+        >
+          <CalendarOff className="w-3.5 h-3.5" />
+          {LEAVE_CATEGORY_LABELS[cat]}
         </span>
       );
     }
-    const map: Record<AttendanceRecordType, { cls: string; icon: React.ReactNode; label: string }> = {
+    const map: Record<Exclude<AttendanceRecordType, 'leave'>, { cls: string; icon: React.ReactNode; label: string }> = {
       late: {
         cls: 'bg-amber-50 text-amber-700 border-amber-200',
         icon: <LogIn className="w-3.5 h-3.5" />,
@@ -737,11 +779,6 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
         cls: 'bg-orange-50 text-orange-700 border-orange-200',
         icon: <LogOut className="w-3.5 h-3.5" />,
         label: 'Về sớm',
-      },
-      leave: {
-        cls: 'bg-rose-50 text-rose-700 border-rose-200',
-        icon: <CalendarOff className="w-3.5 h-3.5" />,
-        label: 'Nghỉ phép',
       },
     };
     const cfg = map[type];
@@ -1340,7 +1377,11 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
                   <option value="all">Tất cả loại</option>
                   <option value="early">Về sớm</option>
                   <option value="late">Đi muộn</option>
-                  <option value="leave">Nghỉ phép / Việc riêng</option>
+                  <option value="leave">Tất cả các loại nghỉ</option>
+                  <option value="leave:annual">· Nghỉ phép</option>
+                  <option value="leave:sick">· Nghỉ ốm</option>
+                  <option value="leave:child_sick">· Nghỉ chế độ con ốm</option>
+                  <option value="leave:maternity">· Nghỉ thai sản</option>
                 </select>
                 <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
               </div>
@@ -1454,7 +1495,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
                           <div className="font-bold text-slate-900">{rec.user_name}</div>
                           <div className="text-[11px] text-slate-400 font-mono tabular-nums">{rec.employee_id}</div>
                         </td>
-                        <td className="py-3.5 px-4">{renderTypeTag(rec.record_type, rec.is_unexcused)}</td>
+                        <td className="py-3.5 px-4">{renderTypeTag(rec.record_type, rec.is_unexcused, rec.leave_category)}</td>
                         <td className="py-3.5 px-4 text-slate-700 tabular-nums whitespace-nowrap">
                           {rec.record_type === 'leave' && (
                             <span className="font-semibold text-slate-900">
@@ -1520,7 +1561,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
                           {formatDateVN(rec.date)} · {rec.start_time}–{rec.end_time}
                         </div>
                       </div>
-                      {renderTypeTag(rec.record_type, rec.is_unexcused)}
+                      {renderTypeTag(rec.record_type, rec.is_unexcused, rec.leave_category)}
                     </div>
                     <div className="text-xs text-slate-700 tabular-nums">
                       {rec.record_type === 'leave'
@@ -1996,7 +2037,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
                           </div>
                           <div className="text-[11px] text-slate-400 font-mono tabular-nums">{rec.employee_id}</div>
                         </td>
-                        <td className="py-3.5 px-4">{renderTypeTag(rec.record_type, rec.is_unexcused)}</td>
+                        <td className="py-3.5 px-4">{renderTypeTag(rec.record_type, rec.is_unexcused, rec.leave_category)}</td>
                         <td className="py-3.5 px-4 text-slate-700 tabular-nums whitespace-nowrap">
                           {rec.record_type === 'leave' && (
                             <span className="font-semibold text-slate-900">
@@ -2094,7 +2135,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
                           {formatDateVN(rec.date)} · {rec.start_time}–{rec.end_time}
                         </div>
                       </div>
-                      {renderTypeTag(rec.record_type, rec.is_unexcused)}
+                      {renderTypeTag(rec.record_type, rec.is_unexcused, rec.leave_category)}
                     </div>
                     <div className="text-xs text-slate-700 flex items-center justify-between gap-2 tabular-nums flex-wrap">
                       <span>
@@ -2310,6 +2351,39 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
 
                 {modalType === 'leave' ? (
                   <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Phân loại nghỉ</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(
+                          [
+                            { id: 'annual', label: 'Nghỉ phép', sub: 'Nghỉ phép năm / việc riêng' },
+                            { id: 'sick', label: 'Nghỉ ốm', sub: 'Chế độ ốm đau bản thân' },
+                            { id: 'child_sick', label: 'Nghỉ chế độ con ốm', sub: 'Chăm sóc con ốm' },
+                            { id: 'maternity', label: 'Nghỉ thai sản', sub: 'Chế độ thai sản / khám thai' },
+                          ] as const
+                        ).map((cat) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => {
+                              setModalLeaveCategory(cat.id);
+                              if (cat.id !== 'annual') setModalIsUnexcused(false);
+                            }}
+                            className={`p-2.5 rounded-xl border text-left transition-all ${
+                              modalLeaveCategory === cat.id
+                                ? isNoel || isTet
+                                  ? 'border-red-600 bg-red-50/70 text-red-900'
+                                  : 'border-indigo-600 bg-indigo-50/70 text-indigo-900'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="text-xs font-bold">{cat.label}</div>
+                            <div className="text-[10px] text-slate-500 mt-0.5">{cat.sub}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <label className="block text-xs font-bold text-slate-700">Hình thức nghỉ</label>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {(
@@ -2378,7 +2452,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
                       </div>
                     )}
 
-                    {isAdmin && (
+                    {isAdmin && modalLeaveCategory === 'annual' && (
                       <label className="flex items-start gap-2.5 p-3 rounded-xl border border-rose-200/80 bg-rose-50/50 cursor-pointer select-none">
                         <input
                           type="checkbox"

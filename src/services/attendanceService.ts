@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase';
 import {
   AttendanceGrade,
+  AttendanceLeaveCategory,
   AttendanceRecord,
   AttendanceRecordType,
   AttendanceSessionType,
@@ -10,6 +11,11 @@ import {
 
 export const ATTENDANCE_ROW_PREFIX = '__att_rec__';
 const UNEXCUSED_REASON_TAG = '[KXP]';
+const LEAVE_CATEGORY_TAGS: Record<Exclude<AttendanceLeaveCategory, 'annual'>, string> = {
+  sick: '[OM]',
+  child_sick: '[CON_OM]',
+  maternity: '[THAI_SAN]',
+};
 const ATTENDANCE_TABLE = 'attendance_records';
 const LEGACY_TABLE = 'duty_groups';
 const LOCAL_CACHE_KEY = 'v1_attendance_records_cache';
@@ -26,9 +32,26 @@ export const PENALTY_LATE_EARLY_STEP = 1; // Đạt 3 lần -1đ, sau đó mỗi
 export const PENALTY_UNEXCUSED_LEAVE = 1; // Nghỉ không phép mỗi lần -1đ
 
 export const RECORD_TYPE_LABELS: Record<AttendanceRecordType, string> = {
-  leave: 'Nghỉ phép / Việc riêng',
+  leave: 'Nghỉ phép / Chế độ',
   early: 'Về sớm',
   late: 'Đi muộn',
+};
+
+export const LEAVE_CATEGORY_LABELS: Record<AttendanceLeaveCategory, string> = {
+  annual: 'Nghỉ phép',
+  sick: 'Nghỉ ốm',
+  child_sick: 'Nghỉ chế độ con ốm',
+  maternity: 'Nghỉ thai sản',
+};
+
+export const getAttendanceRecordLabel = (
+  record: Pick<AttendanceRecord, 'record_type' | 'leave_category' | 'is_unexcused'>
+): string => {
+  if (record.record_type === 'leave') {
+    if (record.is_unexcused) return 'Nghỉ không phép';
+    return LEAVE_CATEGORY_LABELS[record.leave_category || 'annual'];
+  }
+  return RECORD_TYPE_LABELS[record.record_type];
 };
 
 export const SESSION_TYPE_LABELS: Record<AttendanceSessionType, string> = {
@@ -158,11 +181,59 @@ const saveLocalCache = (items: AttendanceRecord[]) => {
   }
 };
 
+const parseReasonMeta = (
+  raw: string,
+  explicitCategory?: unknown,
+  explicitUnexcused?: unknown
+): {
+  cleanReason: string;
+  leaveCategory: AttendanceLeaveCategory;
+  isUnexcused: boolean;
+} => {
+  let rest = raw.trim();
+  let isUnexcused = Boolean(explicitUnexcused);
+  let leaveCategory: AttendanceLeaveCategory =
+    explicitCategory === 'sick' ||
+    explicitCategory === 'child_sick' ||
+    explicitCategory === 'maternity' ||
+    explicitCategory === 'annual'
+      ? explicitCategory
+      : 'annual';
+
+  // Peel any combination of leading metadata tags safely
+  let matched = true;
+  while (matched) {
+    matched = false;
+    if (rest.startsWith(UNEXCUSED_REASON_TAG)) {
+      isUnexcused = true;
+      rest = rest.slice(UNEXCUSED_REASON_TAG.length).trim();
+      matched = true;
+    } else if (rest.startsWith(LEAVE_CATEGORY_TAGS.child_sick)) {
+      leaveCategory = 'child_sick';
+      rest = rest.slice(LEAVE_CATEGORY_TAGS.child_sick.length).trim();
+      matched = true;
+    } else if (rest.startsWith(LEAVE_CATEGORY_TAGS.maternity)) {
+      leaveCategory = 'maternity';
+      rest = rest.slice(LEAVE_CATEGORY_TAGS.maternity.length).trim();
+      matched = true;
+    } else if (rest.startsWith(LEAVE_CATEGORY_TAGS.sick)) {
+      leaveCategory = 'sick';
+      rest = rest.slice(LEAVE_CATEGORY_TAGS.sick.length).trim();
+      matched = true;
+    }
+  }
+
+  return { cleanReason: rest, leaveCategory, isUnexcused };
+};
+
 const normalizeRow = (row: any): AttendanceRecord => {
   const rawReason = String(row.reason || '');
-  const hasTag = rawReason.startsWith(UNEXCUSED_REASON_TAG);
-  const cleanReason = hasTag ? rawReason.slice(UNEXCUSED_REASON_TAG.length).trim() : rawReason;
-  const isUnexcused = Boolean(row.is_unexcused) || hasTag;
+  const recordType = (row.record_type || 'leave') as AttendanceRecordType;
+  const { cleanReason, leaveCategory, isUnexcused } = parseReasonMeta(
+    rawReason,
+    row.leave_category,
+    row.is_unexcused
+  );
 
   return {
     id: String(row.id),
@@ -170,7 +241,8 @@ const normalizeRow = (row: any): AttendanceRecord => {
     user_name: String(row.user_name || ''),
     employee_id: String(row.employee_id || ''),
     date: String(row.date || '').split('T')[0],
-    record_type: (row.record_type || 'leave') as AttendanceRecordType,
+    record_type: recordType,
+    leave_category: recordType === 'leave' ? leaveCategory : undefined,
     session_type: (row.session_type || 'hours') as AttendanceSessionType,
     start_time: row.start_time || undefined,
     end_time: row.end_time || undefined,
@@ -185,10 +257,24 @@ const normalizeRow = (row: any): AttendanceRecord => {
 };
 
 const toDbPayload = (item: AttendanceRecord) => {
-  const cleanReason = (item.reason || '').replace(/^\[KXP\]\s*/i, '').trim();
+  const cleanReason = (item.reason || '')
+    .replace(/^(?:\[(?:KXP|OM|CON_OM|THAI_SAN)\]\s*)+/i, '')
+    .trim();
+
+  const tags: string[] = [];
+  if (item.record_type === 'leave') {
+    if (item.is_unexcused) {
+      tags.push(UNEXCUSED_REASON_TAG);
+    }
+    const cat = item.leave_category || 'annual';
+    if (cat !== 'annual') {
+      tags.push(LEAVE_CATEGORY_TAGS[cat]);
+    }
+  }
+
   const encodedReason =
-    item.record_type === 'leave' && item.is_unexcused
-      ? `${UNEXCUSED_REASON_TAG}${cleanReason ? ` ${cleanReason}` : ''}`
+    tags.length > 0
+      ? `${tags.join(' ')}${cleanReason ? ` ${cleanReason}` : ''}`
       : cleanReason || null;
 
   return {

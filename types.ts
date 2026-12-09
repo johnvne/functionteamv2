@@ -103,6 +103,7 @@ export interface SupplyRequest {
 }
 
 export type AttendanceRecordType = 'leave' | 'late' | 'early';
+export type AttendanceLeaveCategory = 'annual' | 'sick' | 'child_sick' | 'maternity';
 export type AttendanceSessionType = 'full_day' | 'morning' | 'afternoon' | 'hours';
 export type AttendanceStatus = 'pending' | 'approved' | 'rejected';
 export type AttendanceGrade = 'A' | 'B' | 'C';
@@ -114,13 +115,14 @@ export interface AttendanceRecord {
   employee_id: string;
   date: string; // YYYY-MM-DD
   record_type: AttendanceRecordType;
+  leave_category?: AttendanceLeaveCategory; // Nghỉ phép | Nghỉ ốm | Nghỉ chế độ con ốm | Nghỉ thai sản
   session_type: AttendanceSessionType;
   start_time?: string; // HH:mm
   end_time?: string; // HH:mm
   duration_hours: number;
   duration_sessions: number; // 1 = cả ngày (8.5h), 0.5 = nửa ngày
   reason?: string;
-  is_unexcused?: boolean; // Nghỉ việc riêng không xin phép (-20 điểm)
+  is_unexcused?: boolean; // Nghỉ không phép (-1 điểm)
   status: AttendanceStatus;
   created_at: string;
   approved_by?: string;

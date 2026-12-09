@@ -8,6 +8,7 @@ import {
   Employee,
   DutyGroup,
   DutySchedule,
+  AttendanceLeaveCategory,
   AttendanceRecord,
   AttendanceRecordType,
   AttendanceSessionType,
@@ -21,6 +22,8 @@ import {
   calculateAttendanceDuration,
   formatDurationVietnamese,
   formatSessionsVietnamese,
+  getAttendanceRecordLabel,
+  LEAVE_CATEGORY_LABELS,
   RECORD_TYPE_LABELS,
   SESSION_TYPE_LABELS,
 } from '../../services/attendanceService';
@@ -114,6 +117,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
 
   // Leave / Late / Early form states inside calendar modal
   const [leaveRecordType, setLeaveRecordType] = useState<AttendanceRecordType>('leave');
+  const [leaveCategory, setLeaveCategory] = useState<AttendanceLeaveCategory>('annual');
   const [leaveSessionType, setLeaveSessionType] = useState<AttendanceSessionType>('full_day');
   const [leaveStartTime, setLeaveStartTime] = useState('08:00');
   const [leaveEndTime, setLeaveEndTime] = useState('17:30');
@@ -461,6 +465,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
       setTargetUserId(user.id);
       setModalMode(initialMode);
       setLeaveRecordType('leave');
+      setLeaveCategory('annual');
       setLeaveSessionType('full_day');
       setLeaveStartTime('08:00');
       setLeaveEndTime('17:30');
@@ -528,19 +533,22 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
     setIsSubmitting(true);
     try {
       const nextStatus: AttendanceStatus = isAdmin ? leaveSubmitStatus : 'pending';
+      const effectiveUnexcused =
+        leaveRecordType === 'leave' && leaveCategory === 'annual' && isAdmin ? leaveIsUnexcused : false;
       const payloads = datesToRegister.map((d) => ({
         user_id: reqUserId,
         user_name: reqUserName,
         employee_id: reqEmpId,
         date: d,
         record_type: leaveRecordType,
+        leave_category: leaveRecordType === 'leave' ? leaveCategory : undefined,
         session_type: leaveRecordType === 'leave' ? leaveSessionType : ('hours' as AttendanceSessionType),
         start_time: calculatedLeaveDuration.start_time,
         end_time: calculatedLeaveDuration.end_time,
         duration_hours: calculatedLeaveDuration.hours,
         duration_sessions: calculatedLeaveDuration.sessions,
         reason: leaveReason.trim(),
-        is_unexcused: leaveRecordType === 'leave' && isAdmin ? leaveIsUnexcused : false,
+        is_unexcused: effectiveUnexcused,
         status: nextStatus,
         approved_by: isAdmin && nextStatus === 'approved' ? user.name : undefined,
       }));
@@ -550,14 +558,16 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
       window.dispatchEvent(new CustomEvent('refresh-counts'));
       await refetchAttendance();
 
+      const actionLabel =
+        leaveRecordType === 'leave' ? LEAVE_CATEGORY_LABELS[leaveCategory] : RECORD_TYPE_LABELS[leaveRecordType];
       setMessage(
         nextStatus === 'pending'
           ? datesToRegister.length > 1
-            ? `Đã gửi yêu cầu ${RECORD_TYPE_LABELS[leaveRecordType]} (${datesToRegister.length} ngày), chờ Admin duyệt!`
-            : `Đã gửi yêu cầu ${RECORD_TYPE_LABELS[leaveRecordType]}, chờ Admin duyệt!`
+            ? `Đã gửi yêu cầu ${actionLabel} (${datesToRegister.length} ngày), chờ Admin duyệt!`
+            : `Đã gửi yêu cầu ${actionLabel}, chờ Admin duyệt!`
           : datesToRegister.length > 1
-          ? `Đã đăng ký ${RECORD_TYPE_LABELS[leaveRecordType]} ${datesToRegister.length} ngày!`
-          : `Đã đăng ký ${RECORD_TYPE_LABELS[leaveRecordType]} thành công!`
+          ? `Đã đăng ký ${actionLabel} ${datesToRegister.length} ngày!`
+          : `Đã đăng ký ${actionLabel} thành công!`
       );
       if (isMultiSelectMode) {
         setSelectedDates([]);
@@ -812,7 +822,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                               ? 'bg-orange-500 text-white'
                               : 'bg-amber-600 text-white'
                           }`}
-                          title={`${RECORD_TYPE_LABELS[myAttRecord.record_type]} (${myAttRecord.duration_hours}h) · ${ATTENDANCE_STATUS_LABELS[myAttRecord.status]}`}
+                          title={`${getAttendanceRecordLabel(myAttRecord)} (${myAttRecord.duration_hours}h) · ${ATTENDANCE_STATUS_LABELS[myAttRecord.status]}`}
                         >
                           <span className="text-[6px] md:text-[7px] font-black truncate uppercase leading-none">
                             {myAttRecord.record_type === 'leave'
@@ -840,7 +850,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                             {dayApprovedAtt > (myAttRecord && myAttRecord.status === 'approved' ? 1 : 0) && (
                               <span
                                 className="text-[6px] md:text-[7px] font-bold px-1 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 leading-none"
-                                title={dayAttRecords.map((r) => `${r.user_name}: ${RECORD_TYPE_LABELS[r.record_type]}`).join(', ')}
+                                title={dayAttRecords.map((r) => `${r.user_name}: ${getAttendanceRecordLabel(r)}`).join(', ')}
                               >
                                 {dayApprovedAtt} vắng
                               </span>
@@ -1187,7 +1197,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                                             ? 'bg-orange-50 text-orange-700 border-orange-200'
                                                             : 'bg-amber-50 text-amber-700 border-amber-200'
                                                     }`}>
-                                                        {RECORD_TYPE_LABELS[rec.record_type]}
+                                                        {getAttendanceRecordLabel(rec)}
                                                     </span>
                                                 </td>
                                                 <td className="py-3 px-4 text-slate-700 tabular-nums whitespace-nowrap">
@@ -1721,7 +1731,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                                                     ? 'bg-orange-50 text-orange-700 border-orange-200'
                                                                     : 'bg-amber-50 text-amber-700 border-amber-200'
                                                             }`}>
-                                                                {RECORD_TYPE_LABELS[rec.record_type]}
+                                                                {getAttendanceRecordLabel(rec)}
                                                             </span>
                                                             <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
                                                                 rec.status === 'pending'
@@ -1878,33 +1888,64 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                     </div>
 
                                     {leaveRecordType === 'leave' ? (
-                                        <div className="space-y-2.5">
-                                            <label className="text-xs font-bold text-slate-600">Thời lượng nghỉ</label>
-                                            <div className="grid grid-cols-2 gap-2">
-                                                {([
-                                                    { id: 'full_day', label: 'Cả ngày', sub: '1 buổi · 8.5h', start: '08:00', end: '17:30' },
-                                                    { id: 'morning', label: 'Buổi sáng', sub: '0.5 buổi · 4h', start: '08:00', end: '12:00' },
-                                                    { id: 'afternoon', label: 'Buổi chiều', sub: '0.5 buổi · 4.5h', start: '13:00', end: '17:30' },
-                                                    { id: 'hours', label: 'Nghỉ theo giờ', sub: 'Tự chọn khung giờ', start: '14:00', end: '16:00' },
-                                                ] as const).map((opt) => (
-                                                    <button
-                                                        key={opt.id}
-                                                        type="button"
-                                                        onClick={() => {
-                                                            setLeaveSessionType(opt.id);
-                                                            setLeaveStartTime(opt.start);
-                                                            setLeaveEndTime(opt.end);
-                                                        }}
-                                                        className={`p-2.5 rounded-xl border text-left transition-all ${
-                                                            leaveSessionType === opt.id
-                                                                ? 'bg-rose-50 border-rose-400 text-rose-900 ring-1 ring-rose-300'
-                                                                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white'
-                                                        }`}
-                                                    >
-                                                        <div className="text-xs font-bold">{opt.label}</div>
-                                                        <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">{opt.sub}</div>
-                                                    </button>
-                                                ))}
+                                        <div className="space-y-3">
+                                            <div className="space-y-2">
+                                                <label className="text-xs font-bold text-slate-600">Phân loại nghỉ</label>
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    {([
+                                                        { id: 'annual', label: 'Nghỉ phép', sub: 'Phép năm / việc riêng' },
+                                                        { id: 'sick', label: 'Nghỉ ốm', sub: 'Chế độ ốm đau' },
+                                                        { id: 'child_sick', label: 'Nghỉ chế độ con ốm', sub: 'Chăm sóc con ốm' },
+                                                        { id: 'maternity', label: 'Nghỉ thai sản', sub: 'Thai sản / khám thai' },
+                                                    ] as const).map((cat) => (
+                                                        <button
+                                                            key={cat.id}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setLeaveCategory(cat.id);
+                                                                if (cat.id !== 'annual') setLeaveIsUnexcused(false);
+                                                            }}
+                                                            className={`p-2.5 rounded-xl border text-left transition-all ${
+                                                                leaveCategory === cat.id
+                                                                    ? 'bg-rose-50 border-rose-400 text-rose-900 ring-1 ring-rose-300'
+                                                                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white'
+                                                            }`}
+                                                        >
+                                                            <div className="text-xs font-bold">{cat.label}</div>
+                                                            <div className="text-[11px] text-slate-500 mt-0.5">{cat.sub}</div>
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+
+                                            <div className="space-y-2">
+                                                <label className="text-xs font-bold text-slate-600">Thời lượng nghỉ</label>
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    {([
+                                                        { id: 'full_day', label: 'Cả ngày', sub: '1 buổi · 8.5h', start: '08:00', end: '17:30' },
+                                                        { id: 'morning', label: 'Buổi sáng', sub: '0.5 buổi · 4h', start: '08:00', end: '12:00' },
+                                                        { id: 'afternoon', label: 'Buổi chiều', sub: '0.5 buổi · 4.5h', start: '13:00', end: '17:30' },
+                                                        { id: 'hours', label: 'Nghỉ theo giờ', sub: 'Tự chọn khung giờ', start: '14:00', end: '16:00' },
+                                                    ] as const).map((opt) => (
+                                                        <button
+                                                            key={opt.id}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setLeaveSessionType(opt.id);
+                                                                setLeaveStartTime(opt.start);
+                                                                setLeaveEndTime(opt.end);
+                                                            }}
+                                                            className={`p-2.5 rounded-xl border text-left transition-all ${
+                                                                leaveSessionType === opt.id
+                                                                    ? 'bg-rose-50 border-rose-400 text-rose-900 ring-1 ring-rose-300'
+                                                                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-white'
+                                                            }`}
+                                                        >
+                                                            <div className="text-xs font-bold">{opt.label}</div>
+                                                            <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">{opt.sub}</div>
+                                                        </button>
+                                                    ))}
+                                                </div>
                                             </div>
                                         </div>
                                     ) : (
@@ -1974,7 +2015,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                         </span>
                                     </div>
 
-                                    {isAdmin && leaveRecordType === 'leave' && (
+                                    {isAdmin && leaveRecordType === 'leave' && leaveCategory === 'annual' && (
                                         <label
                                             className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
                                                 leaveIsUnexcused
@@ -2062,7 +2103,11 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                                         ? 'Phê duyệt luôn'
                                                         : 'Lưu chờ duyệt'
                                                     : 'Gửi duyệt'
-                                            } ${RECORD_TYPE_LABELS[leaveRecordType]}${isMultiSelectMode && selectedDates.length > 1 ? ` (${selectedDates.length} ngày)` : ''}`
+                                            } ${
+                                                leaveRecordType === 'leave'
+                                                    ? LEAVE_CATEGORY_LABELS[leaveCategory]
+                                                    : RECORD_TYPE_LABELS[leaveRecordType]
+                                            }${isMultiSelectMode && selectedDates.length > 1 ? ` (${selectedDates.length} ngày)` : ''}`
                                         )}
                                     </button>
                                 </form>
