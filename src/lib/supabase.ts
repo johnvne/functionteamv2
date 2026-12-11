@@ -2,10 +2,11 @@
 import { createClient } from '@supabase/supabase-js';
 
 const supabaseUrl =
-  import.meta.env.VITE_SUPABASE_URL || 'https://duqqsdyaqxaipewfgqdg.supabase.co';
+  import.meta.env.VITE_SUPABASE_URL || 'https://aorfdmniyqiroxnqvzen.supabase.co';
 const supabaseKey =
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
   import.meta.env.VITE_SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImR1cXFzZHlhcXhhaXBld2ZncWRnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjMwMjA4NjQsImV4cCI6MjA3ODU5Njg2NH0.CGXbzy8J5qOq-HiJSuBHXABxqnCqggUyYWsH528J0fU';
+  'sb_publishable_nwjeToB96KhHR15XECVTjw_ZMsURQko';
 
 const client = createClient(supabaseUrl, supabaseKey);
 
