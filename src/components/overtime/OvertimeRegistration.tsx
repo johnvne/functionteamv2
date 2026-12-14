@@ -15,7 +15,7 @@ import {
   AttendanceStatus,
 } from '../../../types';
 import { supabase } from '../../lib/supabase';
-import { dutyService } from '../../services/dutyService';
+import { dutyService, formatLocalDate } from '../../services/dutyService';
 import {
   attendanceService,
   ATTENDANCE_STATUS_LABELS,
@@ -61,7 +61,7 @@ const timeToNumber = (timeStr: string) => {
   return h + m / 60;
 };
 
-const todayStr = new Date().toISOString().split('T')[0];
+const getTodayStr = () => formatLocalDate(new Date());
 
 const getDayOfWeek = (dateStr: string) => {
     if (!dateStr) return 1;
@@ -135,6 +135,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
   const [selectedDates, setSelectedDates] = useState<string[]>([]);
   const [isEmployeeDropdownOpen, setIsEmployeeDropdownOpen] = useState(false);
 
+  const todayStr = getTodayStr();
   const [exportStartDate, setExportStartDate] = useState(todayStr);
   const [exportEndDate, setExportEndDate] = useState(todayStr);
   const [statsViewDate, setStatsViewDate] = useState(todayStr);
@@ -247,17 +248,20 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
     if (!isAdmin || !selectedDateStr) return;
     setIsConfigUpdating(true);
     try {
-      console.log("Updating day config:", { selectedDateStr, status });
       const { error } = await supabase.from('day_configs').upsert({ date: selectedDateStr, is_working_day: status });
       if (error) throw error;
+      const targetYear = Number(selectedDateStr.slice(0, 4)) || currentYear;
+      queryClient.setQueryData<Record<string, boolean>>(QUERY_KEYS.dayConfigsYear(targetYear), (old) => ({
+        ...(old || {}),
+        [selectedDateStr]: status,
+      }));
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.dayConfigsAll });
-      await refetchDayConfigs();
       setMessage(`Đã lưu: ${status ? 'Ngày đi làm' : 'Ngày nghỉ'}`);
-      setTimeout(() => setMessage(null), 2000);
+      setTimeout(() => setMessage(null), 1800);
     } catch (err: any) {
       console.error("Day config error:", err);
       setMessage("Lỗi: " + (err.message || "Không rõ nguyên nhân"));
-      setTimeout(() => setMessage(null), 3000);
+      setTimeout(() => setMessage(null), 2800);
     } finally {
       setIsConfigUpdating(false);
     }
@@ -286,87 +290,123 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
 
   const calculatedHours = useMemo(() => calculateHours(startTime, endTime, selectedDateStr), [startTime, endTime, selectedDateStr, dayConfigs]);
 
+  const resolveTargetUserMeta = (uid: string) => {
+    const matched = allEmployees.find(e => e.id === uid);
+    if (matched) return { employee_id: matched.employee_id, name: matched.name };
+    if (uid === user.id) return { employee_id: user.employeeCode || '', name: user.name };
+    return { employee_id: '', name: 'Nhân viên' };
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    console.log("Submitting OT:", { selectedDateStr, startTime, endTime, calculatedHours });
-    if (calculatedHours <= 0) return alert(`Giờ làm không hợp lệ: [${calculatedHours}h]. Vui lòng kiểm tra lại khung giờ bắt đầu/kết thúc.`);
-    
+    if (!isMultiSelectMode && calculatedHours <= 0) {
+      setMessage(`Giờ làm không hợp lệ (${calculatedHours}h). Vui lòng kiểm tra lại khung giờ.`);
+      setTimeout(() => setMessage(null), 2600);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
+      const targetUserMeta = resolveTargetUserMeta(targetUserId);
+      const otQueryKey = QUERY_KEYS.overtime(currentYear, currentMonth);
+
       if (isMultiSelectMode && selectedDates.length > 1) {
-        console.log(`[Overtime] Bulk registering for dates:`, selectedDates);
-        
-        const promises = selectedDates.map(async (dateItem) => {
+        const toInsert: any[] = [];
+        const toUpdate: { id: string; payload: any }[] = [];
+
+        for (const dateItem of selectedDates) {
           const hrs = calculateHours(startTime, endTime, dateItem);
-          if (hrs <= 0) return; 
-          
+          if (hrs <= 0) continue;
+
           const existingReq = requests.find(r => isSameDay(r.date, dateItem) && r.user_id === targetUserId);
-          const finalId = existingReq?.id;
-          
           const payload = {
-              user_id: targetUserId, 
-              date: dateItem, 
-              start_time: startTime,
-              end_time: endTime, 
-              total_hours: hrs, 
-              reason: reason.trim(), 
-              status: 'approved' 
+            user_id: targetUserId,
+            date: dateItem,
+            start_time: startTime,
+            end_time: endTime,
+            total_hours: hrs,
+            reason: reason.trim(),
+            status: 'approved'
           };
-          
-          if (finalId) {
-            return supabase.from('ot_requests').update(payload).eq('id', finalId);
+
+          if (existingReq?.id) {
+            toUpdate.push({ id: existingReq.id, payload });
           } else {
-            return supabase.from('ot_requests').insert([payload]);
+            toInsert.push(payload);
           }
-        });
-        
-        const results = await Promise.all(promises);
+        }
+
+        const ops: Promise<any>[] = [];
+        if (toInsert.length > 0) {
+          ops.push(Promise.resolve(supabase.from('ot_requests').insert(toInsert).select()));
+        }
+        for (const item of toUpdate) {
+          ops.push(Promise.resolve(supabase.from('ot_requests').update(item.payload).eq('id', item.id).select()));
+        }
+
+        const results = await Promise.all(ops);
         const firstError = results.find(res => res && res.error);
-        if (firstError && firstError.error) {
+        if (firstError?.error) {
           throw new Error(firstError.error.message);
         }
-        
+
+        const savedRows: OvertimeRequest[] = results
+          .flatMap(res => (Array.isArray(res?.data) ? res.data : []))
+          .map((row: any) => ({ ...row, users: targetUserMeta }));
+
+        if (savedRows.length > 0) {
+          const savedIdSet = new Set(savedRows.map(r => r.id));
+          queryClient.setQueryData<OvertimeRequest[]>(otQueryKey, (old) => [
+            ...savedRows,
+            ...(old || []).filter(r => !savedIdSet.has(r.id)),
+          ]);
+        }
+
         setMessage(`Đăng ký thành công ${selectedDates.length} ngày!`);
         setSelectedDates([]);
         setIsMultiSelectMode(false);
       } else {
         const targetDate = selectedDateStr;
-        const { data: dbExistingData, error: checkError } = await supabase
-          .from('ot_requests')
-          .select('id')
-          .eq('user_id', targetUserId)
-          .eq('date', targetDate);
+        let finalEditingId = editingRequestId;
 
-        if (checkError) console.error("Error checking existing request:", checkError);
-        
-        const dbExisting = dbExistingData && dbExistingData.length > 0 ? dbExistingData[0] : null;
-        const finalEditingId = editingRequestId || dbExisting?.id;
-        console.log("Final editing ID:", finalEditingId);
+        if (!finalEditingId) {
+          const { data: dbExistingData } = await supabase
+            .from('ot_requests')
+            .select('id')
+            .eq('user_id', targetUserId)
+            .eq('date', targetDate)
+            .limit(1);
+          finalEditingId = dbExistingData?.[0]?.id || null;
+        }
 
         const payload = {
-            user_id: targetUserId, 
-            date: targetDate, 
-            start_time: startTime,
-            end_time: endTime, 
-            total_hours: calculatedHours, 
-            reason: reason.trim(), 
-            status: 'approved' 
+          user_id: targetUserId,
+          date: targetDate,
+          start_time: startTime,
+          end_time: endTime,
+          total_hours: calculatedHours,
+          reason: reason.trim(),
+          status: 'approved'
         };
 
-        console.log("[Overtime] Submitting payload:", payload);
-        let res;
-        if (finalEditingId) {
-          res = await supabase.from('ot_requests').update(payload).eq('id', finalEditingId);
-        } else {
-          res = await supabase.from('ot_requests').insert([payload]);
-        }
+        const res = finalEditingId
+          ? await supabase.from('ot_requests').update(payload).eq('id', finalEditingId).select().single()
+          : await supabase.from('ot_requests').insert([payload]).select().single();
 
         if (res.error) {
-          console.error("[Overtime] Supabase error detail:", res.error);
-          throw new Error(res.error.message || "Lỗi database");
+          throw new Error(res.error.message || 'Lỗi database');
         }
-        
-        setMessage(finalEditingId ? "Cập nhật thành công!" : "Đăng ký thành công!");
+
+        if (res.data) {
+          const savedRow: OvertimeRequest = { ...(res.data as any), users: targetUserMeta };
+          queryClient.setQueryData<OvertimeRequest[]>(otQueryKey, (old) => {
+            const list = old || [];
+            const exists = list.some(r => r.id === savedRow.id);
+            return exists ? list.map(r => (r.id === savedRow.id ? savedRow : r)) : [savedRow, ...list];
+          });
+        }
+
+        setMessage(finalEditingId ? 'Cập nhật thành công!' : 'Đăng ký thành công!');
       }
 
       invalidateQueries.overtime();
@@ -374,45 +414,73 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
       setTimeout(() => {
         setMessage(null);
         setIsModalOpen(false);
-      }, 1500);
-      
-      await refetchRequests();
+      }, 450);
     } catch (err: any) {
-        console.error("Submit error:", err);
-        setMessage("Lỗi: " + (err.message || "Không rõ nguyên nhân"));
-        setTimeout(() => setMessage(null), 3000);
+      console.error('Submit error:', err);
+      setMessage('Lỗi: ' + (err.message || 'Không rõ nguyên nhân'));
+      setTimeout(() => setMessage(null), 2800);
     } finally {
-        setIsSubmitting(false);
+      setIsSubmitting(false);
     }
   };
 
   const handleCancelRequest = async () => {
     if (!editingRequestId) return;
+    const deletedId = editingRequestId;
     setIsDeleting(true);
     try {
-        const { error } = await supabase.from('ot_requests').delete().eq('id', editingRequestId);
-        if (error) throw error;
-        invalidateQueries.overtime();
-        window.dispatchEvent(new CustomEvent('refresh-counts'));
-        await refetchRequests();
-        setIsConfirmCancelOpen(false);
-        setIsModalOpen(false);
+      const { error } = await supabase.from('ot_requests').delete().eq('id', deletedId);
+      if (error) throw error;
+      queryClient.setQueryData<OvertimeRequest[]>(QUERY_KEYS.overtime(currentYear, currentMonth), (old) =>
+        (old || []).filter(r => r.id !== deletedId)
+      );
+      invalidateQueries.overtime();
+      window.dispatchEvent(new CustomEvent('refresh-counts'));
+      setIsConfirmCancelOpen(false);
+      setIsModalOpen(false);
     } catch (err: any) {
-        alert(err.message);
+      setMessage('Lỗi: ' + (err.message || 'Không thể hủy đăng ký.'));
+      setTimeout(() => setMessage(null), 2800);
     } finally {
-        setIsDeleting(false);
+      setIsDeleting(false);
     }
   };
 
-  const handleExportExcelPro = (mode: 'today' | 'range') => {
-    let dataToExport = [];
+  const handleExportExcelPro = async (mode: 'today' | 'range') => {
+    const startFilter = mode === 'today' ? todayStr : exportStartDate;
+    const endFilter = mode === 'today' ? todayStr : exportEndDate;
+
+    let dataToExport: OvertimeRequest[] = [];
     if (mode === 'today') {
       dataToExport = requests.filter(r => r.date === todayStr);
-    } else {
-      dataToExport = requests.filter(r => r.date >= exportStartDate && r.date <= exportEndDate);
     }
 
-    if (dataToExport.length === 0) return alert("Không có dữ liệu để xuất.");
+    if (dataToExport.length === 0) {
+      // Query Supabase directly (paginated) so exports spanning outside the viewed month always have complete data
+      const allExportRows: OvertimeRequest[] = [];
+      let from = 0;
+      const PAGE_SIZE = 1000;
+      while (true) {
+        const { data, error } = await supabase
+          .from('ot_requests')
+          .select('*, users(employee_id, name)')
+          .gte('date', startFilter)
+          .lte('date', endFilter)
+          .order('date', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        if (error || !data || data.length === 0) break;
+        allExportRows.push(...(data as OvertimeRequest[]));
+        if (data.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+      dataToExport = allExportRows;
+    }
+
+    if (dataToExport.length === 0) {
+      setMessage('Không có dữ liệu trong khoảng ngày này để xuất Excel.');
+      setTimeout(() => setMessage(null), 2500);
+      return;
+    }
 
     const workbook = XLSX.utils.book_new();
     const wscols = [
@@ -553,10 +621,13 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
         approved_by: isAdmin && nextStatus === 'approved' ? user.name : undefined,
       }));
 
-      await attendanceService.createRecords(payloads);
+      const created = await attendanceService.createRecords(payloads);
+      queryClient.setQueryData<AttendanceRecord[]>(QUERY_KEYS.attendanceAll, (old) => [
+        ...created,
+        ...(old || []),
+      ]);
       invalidateQueries.attendance();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchAttendance();
 
       const actionLabel =
         leaveRecordType === 'leave' ? LEAVE_CATEGORY_LABELS[leaveCategory] : RECORD_TYPE_LABELS[leaveRecordType];
@@ -576,10 +647,10 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
       setTimeout(() => {
         setMessage(null);
         setIsModalOpen(false);
-      }, 1400);
+      }, 500);
     } catch (err: any) {
       setMessage('Lỗi: ' + (err.message || 'Không thể lưu đăng ký.'));
-      setTimeout(() => setMessage(null), 3000);
+      setTimeout(() => setMessage(null), 2800);
     } finally {
       setIsSubmitting(false);
     }
@@ -589,9 +660,11 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
     setDeletingAttId(recordId);
     try {
       await attendanceService.deleteRecord(recordId);
+      queryClient.setQueryData<AttendanceRecord[]>(QUERY_KEYS.attendanceAll, (old) =>
+        (old || []).filter((r) => r.id !== recordId)
+      );
       invalidateQueries.attendance();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchAttendance();
     } catch (err: any) {
       setMessage('Lỗi: ' + (err.message || 'Không thể xóa bản ghi.'));
       setTimeout(() => setMessage(null), 2500);
@@ -604,14 +677,16 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
     if (!isAdmin) return;
     setProcessingAttId(rec.id);
     try {
-      await attendanceService.updateRecord({
+      const updated = await attendanceService.updateRecord({
         ...rec,
         status,
         approved_by: user.name,
       });
+      queryClient.setQueryData<AttendanceRecord[]>(QUERY_KEYS.attendanceAll, (old) =>
+        (old || []).map((r) => (r.id === rec.id ? updated : r))
+      );
       invalidateQueries.attendance();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchAttendance();
     } catch (err: any) {
       setMessage('Lỗi: ' + (err.message || 'Không thể cập nhật trạng thái duyệt.'));
       setTimeout(() => setMessage(null), 2500);
@@ -699,6 +774,54 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
     });
   }, [dutySchedule, dutyGroups, currentMonthStr, user?.id]);
 
+  // Pre-indexed O(1) lookup maps for 60fps calendar rendering
+  const requestsByDate = useMemo(() => {
+    const map = new Map<string, OvertimeRequest[]>();
+    for (const r of requests) {
+      const key = r.date ? r.date.split('T')[0] : '';
+      if (!key) continue;
+      const list = map.get(key);
+      if (list) list.push(r);
+      else map.set(key, [r]);
+    }
+    return map;
+  }, [requests]);
+
+  const dutyGroupById = useMemo(() => {
+    const map = new Map<string, DutyGroup>();
+    for (const g of dutyGroups) map.set(g.id, g);
+    return map;
+  }, [dutyGroups]);
+
+  const dutyByDate = useMemo(() => {
+    const map = new Map<string, DutySchedule>();
+    for (const s of dutySchedule) {
+      if (s.date) map.set(s.date, s);
+    }
+    return map;
+  }, [dutySchedule]);
+
+  const employeeById = useMemo(() => {
+    const map = new Map<string, Employee>();
+    for (const emp of allEmployees) map.set(emp.id, emp);
+    return map;
+  }, [allEmployees]);
+
+  const attendanceByDate = useMemo(() => {
+    const map = new Map<string, AttendanceRecord[]>();
+    for (const r of attendanceRecords) {
+      if (r.status === 'rejected') continue;
+      const key = r.date ? r.date.split('T')[0] : '';
+      if (!key) continue;
+      const list = map.get(key);
+      if (list) list.push(r);
+      else map.set(key, [r]);
+    }
+    return map;
+  }, [attendanceRecords]);
+
+  const selectedDateSet = useMemo(() => new Set(selectedDates), [selectedDates]);
+
   const renderCalendarDays = () => {
     const days = [];
     const year = currentDate.getFullYear();
@@ -713,20 +836,18 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
 
     for (let d = 1; d <= totalDays; d++) {
         const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-        const dayRequestsLocal = requests.filter(r => isSameDay(r.date, dateStr));
-        const uniqueUserIds = new Set(dayRequestsLocal.map(r => r.user_id));
+        const dayRequestsLocal = requestsByDate.get(dateStr) || [];
         const myRequest = dayRequestsLocal.find(r => r.user_id === user.id);
         const isToday = todayStr === dateStr;
         const isPast = dateStr < todayStr;
         const dayOfWeek = getDayOfWeek(dateStr);
         const isActuallyWorking = dayConfigs[dateStr] ?? (dayOfWeek !== 0 && dayOfWeek !== 6);
-        const isSelectedInMulti = selectedDates.includes(dateStr);
+        const isSelectedInMulti = selectedDateSet.has(dateStr);
 
-        const dayDutyScheduled = dutySchedule.find(s => s.date === dateStr);
-        const dayAssignedGroup = dayDutyScheduled ? dutyGroups.find(g => g.id === dayDutyScheduled.group_id) : null;
+        const dayDutyScheduled = dutyByDate.get(dateStr);
+        const dayAssignedGroup = dayDutyScheduled ? dutyGroupById.get(dayDutyScheduled.group_id) || null : null;
         const isMyDutyDay = !!(dayAssignedGroup && dayAssignedGroup.member_ids?.includes(user?.id));
-        const isRotationStart = rotationStartDate === dateStr;
-        const dayAttRecords = attendanceRecords.filter((r) => isSameDay(r.date, dateStr) && r.status !== 'rejected');
+        const dayAttRecords = attendanceByDate.get(dateStr) || [];
         const myAttRecord = dayAttRecords.find((r) => r.user_id === user.id);
         
         days.push(
@@ -765,9 +886,9 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                 
                 <div className="flex-1 flex flex-col justify-start gap-0.5 md:gap-1 overflow-hidden mt-0.5">
                     {dayAssignedGroup && (() => {
-                      const groupMembers = dayAssignedGroup.member_ids
-                        ? allEmployees.filter(emp => dayAssignedGroup.member_ids.includes(emp.id))
-                        : [];
+                      const groupMembers = (dayAssignedGroup.member_ids || [])
+                        .map(id => employeeById.get(id))
+                        .filter((emp): emp is Employee => Boolean(emp));
                       
                       const getShortName = (fullName: string) => {
                         if (!fullName) return '';
@@ -914,11 +1035,28 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
             {activeTab === 'calendar' && (
                 <div className="rounded-[2rem] overflow-hidden bg-white border border-slate-200 shadow-sm">
                     <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between p-5 md:p-6 bg-white border-b border-slate-100 gap-4">
-                        <div className="flex items-center justify-between md:justify-start gap-4">
+                        <div className="flex items-center justify-between md:justify-start gap-2 sm:gap-3 flex-wrap">
                             <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth()-1, 1))} className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-indigo-600 transition-all"><ChevronLeft className="w-6 h-6"/></button>
-                            <button onClick={() => fetchRequests()} className="p-2.5 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-indigo-600 transition-all" title="Làm mới"><RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} /></button>
-                            <h3 className="text-lg md:text-xl font-extrabold text-slate-900 italic min-w-[140px] text-center">Tháng {currentDate.getMonth()+1} / {currentDate.getFullYear()}</h3>
+                            <button onClick={() => fetchRequests()} className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-indigo-600 transition-all" title="Làm mới"><RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /></button>
+                            <h3 className="text-base md:text-xl font-extrabold text-slate-900 italic min-w-[125px] text-center">Tháng {currentDate.getMonth()+1} / {currentDate.getFullYear()}</h3>
                             <button onClick={() => setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth()+1, 1))} className="p-2 hover:bg-slate-100 rounded-xl text-slate-400 hover:text-indigo-600 transition-all"><ChevronRight className="w-6 h-6"/></button>
+                            <select
+                                aria-label="Chọn năm"
+                                value={currentDate.getFullYear()}
+                                onChange={(e) => setCurrentDate(new Date(Number(e.target.value), currentDate.getMonth(), 1))}
+                                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-extrabold text-slate-700 outline-none focus:border-indigo-500 cursor-pointer"
+                            >
+                                {[2025, 2026, 2027, 2028].map(y => (
+                                    <option key={y} value={y}>{y}</option>
+                                ))}
+                            </select>
+                            <button
+                                type="button"
+                                onClick={() => setCurrentDate(new Date())}
+                                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-600 transition-colors"
+                            >
+                                Hôm nay
+                            </button>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
@@ -1037,7 +1175,7 @@ export const OvertimeRegistration: React.FC<OvertimeRegistrationProps> = ({ user
                                         </div>
                                         <div className="flex flex-wrap gap-1.5 max-w-full md:max-w-xl">
                                             {myDutyDaysThisMonth.map(s => {
-                                                const dateNum = new Date(s.date).getDate();
+                                                const dateNum = parseInt(s.date.split('-')[2], 10);
                                                 const isSDateToday = s.date === todayStr;
                                                 return (
                                                     <span 

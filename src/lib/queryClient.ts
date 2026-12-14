@@ -32,6 +32,7 @@ export const QUERY_KEYS = {
   overtime: (year: number, month: number) => ['ot_requests', year, month] as const,
   overtimeAll: ['ot_requests'] as const,
   dayConfigs: (year: number, month: number) => ['day_configs', year, month] as const,
+  dayConfigsYear: (year: number) => ['day_configs', year] as const,
   dayConfigsAll: ['day_configs'] as const,
   dutyGroups: ['duty_groups'] as const,
   dutySchedule: ['duty_schedule'] as const,

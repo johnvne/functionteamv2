@@ -120,11 +120,22 @@ export const Header: React.FC<HeaderProps> = ({ user, onMenuClick }) => {
 
   useEffect(() => { 
     fetchNotifications(); 
-    const handleRefresh = () => fetchNotifications();
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        fetchNotifications();
+      }, 300);
+    };
     window.addEventListener('refresh-counts', handleRefresh);
-    const interval = setInterval(fetchNotifications, 30000);
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchNotifications();
+      }
+    }, 60000);
     return () => {
       window.removeEventListener('refresh-counts', handleRefresh);
+      if (debounceTimer) clearTimeout(debounceTimer);
       clearInterval(interval);
     };
   }, [fetchNotifications]);

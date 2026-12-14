@@ -1,12 +1,31 @@
 
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl =
-  import.meta.env.VITE_SUPABASE_URL || 'https://aorfdmniyqiroxnqvzen.supabase.co';
-const supabaseKey =
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  import.meta.env.VITE_SUPABASE_ANON_KEY ||
-  'sb_publishable_nwjeToB96KhHR15XECVTjw_ZMsURQko';
+const DEFAULT_SUPABASE_URL = 'https://aorfdmniyqiroxnqvzen.supabase.co';
+const DEFAULT_SUPABASE_KEY = 'sb_publishable_nwjeToB96KhHR15XECVTjw_ZMsURQko';
+const DECOMMISSIONED_PROJECT_REF = 'duqqsdyaqxaipewfgqdg';
+
+const envUrl = import.meta.env.VITE_SUPABASE_URL;
+const envKey =
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY;
+const isDecommissionedEnv =
+  typeof envUrl === 'string' && envUrl.includes(DECOMMISSIONED_PROJECT_REF);
+
+const supabaseUrl = !isDecommissionedEnv && envUrl ? envUrl : DEFAULT_SUPABASE_URL;
+const supabaseKey = !isDecommissionedEnv && envKey ? envKey : DEFAULT_SUPABASE_KEY;
+
+export const normalizeStorageUrl = (url?: string | null): string => {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes(`${DECOMMISSIONED_PROJECT_REF}.supabase.co`)) {
+    return trimmed.replace(
+      `https://${DECOMMISSIONED_PROJECT_REF}.supabase.co`,
+      supabaseUrl.replace(/\/$/, '')
+    );
+  }
+  return trimmed;
+};
 
 const client = createClient(supabaseUrl, supabaseKey);
 

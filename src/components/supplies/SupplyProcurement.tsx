@@ -5,7 +5,7 @@ import { User, SupplyRequest, SupplyRequestCategory, SupplyRequestStatus } from 
 import { Card } from '../ui/Card';
 import { ThemeContext } from '../../../App';
 import { useSupplyRequestsQuery, useEmployeesQuery } from '../../hooks/useSupabaseQueries';
-import { invalidateQueries } from '../../lib/queryClient';
+import { queryClient, QUERY_KEYS, invalidateQueries } from '../../lib/queryClient';
 import {
   supplyService,
   UNIFORM_ITEMS,
@@ -323,10 +323,13 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
 
     setIsSubmitting(true);
     try {
-      await supplyService.createRequests(payloads);
+      const created = await supplyService.createRequests(payloads);
+      queryClient.setQueriesData<SupplyRequest[]>({ queryKey: QUERY_KEYS.suppliesAll }, (old) => [
+        ...created,
+        ...(old || []),
+      ]);
       invalidateQueries.supplies();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchSupplies();
       setIsCreateOpen(false);
       setMainTab(modalCategory === 'uniform' ? 'uniform' : 'vpp');
       showToast(
@@ -406,10 +409,12 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
         completed_at: nextCompletedAt,
         reason: editReason.trim(),
       };
-      await supplyService.updateRequest(updated, user.name);
+      const saved = await supplyService.updateRequest(updated, user.name);
+      queryClient.setQueriesData<SupplyRequest[]>({ queryKey: QUERY_KEYS.suppliesAll }, (old) =>
+        (old || []).map((r) => (r.id === saved.id ? saved : r))
+      );
       invalidateQueries.supplies();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchSupplies();
       setEditingReq(null);
       showToast('Đã cập nhật bản ghi thành công.');
     } catch (err: any) {
@@ -423,10 +428,12 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
   const handleStatusUpdate = async (req: SupplyRequest, nextStatus: SupplyRequestStatus) => {
     setProcessingId(req.id);
     try {
-      await supplyService.updateRequestStatus(req, nextStatus, user.name);
+      const saved = await supplyService.updateRequestStatus(req, nextStatus, user.name);
+      queryClient.setQueriesData<SupplyRequest[]>({ queryKey: QUERY_KEYS.suppliesAll }, (old) =>
+        (old || []).map((r) => (r.id === saved.id ? saved : r))
+      );
       invalidateQueries.supplies();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchSupplies();
 
       const labelMap: Record<SupplyRequestStatus, string> = {
         approved: 'Đã phê duyệt.',
@@ -446,9 +453,11 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
     setProcessingId(req.id);
     try {
       await supplyService.deleteRequest(req.id);
+      queryClient.setQueriesData<SupplyRequest[]>({ queryKey: QUERY_KEYS.suppliesAll }, (old) =>
+        (old || []).filter((r) => r.id !== req.id)
+      );
       invalidateQueries.supplies();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchSupplies();
       showToast('Đã xóa đề nghị.');
     } catch (err: any) {
       showToast(err.message || 'Lỗi khi xóa.', 'error');
@@ -484,9 +493,12 @@ export const SupplyProcurement: React.FC<SupplyProcurementProps> = ({ user }) =>
     try {
       const ids = recordsToCleanup.map((r) => r.id);
       await supplyService.deleteRequestsBatch(ids);
+      const idSet = new Set(ids);
+      queryClient.setQueriesData<SupplyRequest[]>({ queryKey: QUERY_KEYS.suppliesAll }, (old) =>
+        (old || []).filter((r) => !idSet.has(r.id))
+      );
       invalidateQueries.supplies();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchSupplies();
       setIsCleanupOpen(false);
       showToast(`Đã xóa ${ids.length} bản ghi lịch sử cũ hơn ${cleanupMonths} tháng.`);
     } catch (err: any) {

@@ -13,7 +13,7 @@ import {
 import { ThemeContext } from '../../../App';
 import { Card } from '../ui/Card';
 import { useAttendanceRecordsQuery, useEmployeesQuery } from '../../hooks/useSupabaseQueries';
-import { invalidateQueries } from '../../lib/queryClient';
+import { queryClient, QUERY_KEYS, invalidateQueries } from '../../lib/queryClient';
 import {
   attendanceService,
   ATTENDANCE_GRADE_LABELS,
@@ -488,7 +488,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
       const effectiveUnexcused =
         modalType === 'leave' && modalLeaveCategory === 'annual' && isAdmin ? modalIsUnexcused : false;
       if (editingRecord) {
-        await attendanceService.updateRecord({
+        const updated = await attendanceService.updateRecord({
           ...editingRecord,
           user_id: reqUserId,
           user_name: reqUserName,
@@ -506,10 +506,13 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
           status: isAdmin ? modalStatus : editingRecord.status,
           approved_by: isAdmin ? user.name : editingRecord.approved_by,
         });
+        queryClient.setQueryData<AttendanceRecord[]>(QUERY_KEYS.attendanceAll, (old) =>
+          (old || []).map((r) => (r.id === updated.id ? updated : r))
+        );
         showToast('Đã cập nhật bản ghi thành công.');
       } else {
         const nextStatus: AttendanceStatus = isAdmin ? modalStatus : 'pending';
-        await attendanceService.createRecords([
+        const created = await attendanceService.createRecords([
           {
             user_id: reqUserId,
             user_name: reqUserName,
@@ -528,6 +531,10 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
             approved_by: isAdmin && nextStatus !== 'pending' ? user.name : undefined,
           },
         ]);
+        queryClient.setQueryData<AttendanceRecord[]>(QUERY_KEYS.attendanceAll, (old) => [
+          ...created,
+          ...(old || []),
+        ]);
         showToast(
           nextStatus === 'pending'
             ? 'Đã gửi yêu cầu, đang chờ Admin phê duyệt.'
@@ -537,7 +544,6 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
 
       invalidateQueries.attendance();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchAttendance();
       setIsModalOpen(false);
     } catch (err: any) {
       showToast(err.message || 'Không thể lưu dữ liệu.', 'error');
@@ -550,9 +556,11 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
     setProcessingId(rec.id);
     try {
       await attendanceService.deleteRecord(rec.id);
+      queryClient.setQueryData<AttendanceRecord[]>(QUERY_KEYS.attendanceAll, (old) =>
+        (old || []).filter((r) => r.id !== rec.id)
+      );
       invalidateQueries.attendance();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchAttendance();
       showToast('Đã xóa bản ghi.');
     } catch (err: any) {
       showToast(err.message || 'Không thể xóa bản ghi.', 'error');
@@ -564,14 +572,16 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
   const handleStatusChange = async (rec: AttendanceRecord, status: AttendanceStatus) => {
     setProcessingId(rec.id);
     try {
-      await attendanceService.updateRecord({
+      const updated = await attendanceService.updateRecord({
         ...rec,
         status,
         approved_by: user.name,
       });
+      queryClient.setQueryData<AttendanceRecord[]>(QUERY_KEYS.attendanceAll, (old) =>
+        (old || []).map((r) => (r.id === updated.id ? updated : r))
+      );
       invalidateQueries.attendance();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchAttendance();
       showToast(status === 'approved' ? `Đã duyệt đơn của ${rec.user_name}.` : `Đã từ chối đơn của ${rec.user_name}.`);
     } catch (err: any) {
       showToast(err.message || 'Lỗi cập nhật trạng thái.', 'error');
@@ -584,7 +594,7 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
     if (!isAdmin || pendingApprovalRecords.length === 0) return;
     setIsBulkApproving(true);
     try {
-      await Promise.all(
+      const updatedList = await Promise.all(
         pendingApprovalRecords.map((rec) =>
           attendanceService.updateRecord({
             ...rec,
@@ -593,9 +603,12 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
           })
         )
       );
+      const updatedMap = new Map(updatedList.map((r) => [r.id, r]));
+      queryClient.setQueryData<AttendanceRecord[]>(QUERY_KEYS.attendanceAll, (old) =>
+        (old || []).map((r) => updatedMap.get(r.id) || r)
+      );
       invalidateQueries.attendance();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchAttendance();
       showToast(`Đã duyệt tất cả ${pendingApprovalRecords.length} yêu cầu.`);
     } catch (err: any) {
       showToast(err.message || 'Không thể duyệt hàng loạt.', 'error');
@@ -724,12 +737,14 @@ export const AttendanceTracking: React.FC<AttendanceTrackingProps> = ({ user }) 
     if (!isAdmin || cleanupMatchingRecords.length === 0) return;
     setIsCleaningUp(true);
     try {
-      const deletedCount = await attendanceService.deleteRecordsByIds(
-        cleanupMatchingRecords.map((r) => r.id)
+      const ids = cleanupMatchingRecords.map((r) => r.id);
+      const deletedCount = await attendanceService.deleteRecordsByIds(ids);
+      const idSet = new Set(ids);
+      queryClient.setQueryData<AttendanceRecord[]>(QUERY_KEYS.attendanceAll, (old) =>
+        (old || []).filter((r) => !idSet.has(r.id))
       );
       invalidateQueries.attendance();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchAttendance();
       setIsCleanupModalOpen(false);
       showToast(`Đã xóa ${deletedCount} bản ghi dữ liệu cũ thành công.`);
     } catch (err: any) {

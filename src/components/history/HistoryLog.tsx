@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 
 import { useHistoryQuery } from '../../hooks/useSupabaseQueries';
-import { invalidateQueries } from '../../lib/queryClient';
+import { queryClient, QUERY_KEYS, invalidateQueries } from '../../lib/queryClient';
 
 interface HistoryLogProps {
   user: User;
@@ -98,16 +98,26 @@ export const HistoryLog: React.FC<HistoryLogProps> = ({ user }) => {
   const handleReBorrow = async (log: ExtendedBorrowRequest) => {
     setReBorrowingId(log.id);
     try {
-      const { error } = await supabase.from('requests').insert([{
-        user_id: user.id, user_name: user.name, employee_id: user.employeeCode,
-        tool_id: log.tool_id, tool_name: log.tool_name, borrow_date: new Date().toISOString(), status: 'pending'
-      }]);
+      const { data: created, error } = await supabase
+        .from('requests')
+        .insert([{
+          user_id: user.id, user_name: user.name, employee_id: user.employeeCode,
+          tool_id: log.tool_id, tool_name: log.tool_name, borrow_date: new Date().toISOString(), status: 'pending'
+        }])
+        .select()
+        .single();
       if (error) throw error;
+      if (created) {
+        queryClient.setQueriesData({ queryKey: QUERY_KEYS.historyAll }, (old: any) =>
+          Array.isArray(old) ? [created, ...old] : old
+        );
+        queryClient.setQueriesData({ queryKey: QUERY_KEYS.requestsAll }, (old: any) =>
+          Array.isArray(old) ? [created, ...old] : old
+        );
+      }
       setToast({ message: "Đã gửi yêu cầu mượn lại thành công!", type: 'success' });
       invalidateQueries.requests();
-      invalidateQueries.history();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchHistory();
     } catch (err: any) {
       setToast({ message: "Lỗi: " + err.message, type: 'error' });
     } finally {
@@ -158,7 +168,7 @@ export const HistoryLog: React.FC<HistoryLogProps> = ({ user }) => {
 
   const handleCleanOldHistory = async () => {
     if (user.role !== 'admin') {
-      alert("Chỉ tài khoản Quản trị viên mới có quyền dọn dẹp lịch sử!");
+      setToast({ message: "Chỉ tài khoản Quản trị viên mới có quyền dọn dẹp lịch sử!", type: 'error' });
       return;
     }
     setIsDeletingOld(true);
@@ -182,10 +192,7 @@ export const HistoryLog: React.FC<HistoryLogProps> = ({ user }) => {
       }
 
       invalidateQueries.requests();
-      invalidateQueries.history();
-      invalidateQueries.dashboard();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchHistory();
 
       setToast({
         message: `Đã dọn dẹp thành công các bản ghi lịch sử cũ hơn 3 tháng!`,
@@ -255,7 +262,8 @@ export const HistoryLog: React.FC<HistoryLogProps> = ({ user }) => {
   const handleQuickDate = (option: QuickDateOption) => {
     setQuickDate(option);
     const today = new Date();
-    const formatDate = (date: Date) => date.toISOString().split('T')[0];
+    const formatDate = (date: Date) =>
+      `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     let start = new Date(); let end = new Date();
     switch (option) {
         case 'yesterday': start.setDate(today.getDate() - 1); end.setDate(today.getDate() - 1); break;

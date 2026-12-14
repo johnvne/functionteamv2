@@ -3,7 +3,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { supabase } from '../../lib/supabase';
 import { Employee } from '../../../types';
 import { useEmployeesQuery } from '../../hooks/useSupabaseQueries';
-import { invalidateQueries } from '../../lib/queryClient';
+import { queryClient, QUERY_KEYS, invalidateQueries } from '../../lib/queryClient';
 import { Card } from '../ui/Card';
 import { 
   Search, Plus, User as UserIcon, X, Save, Edit2, Trash2, 
@@ -82,21 +82,23 @@ export const EmployeeList: React.FC = () => {
 
   const handleDelete = async () => {
     if (!userToDelete) return;
-
+    const deletedId = userToDelete.id;
     try {
-      const { error } = await supabase.from('users').delete().eq('id', userToDelete.id);
+      const { error } = await supabase.from('users').delete().eq('id', deletedId);
       if (error) throw error;
 
+      queryClient.setQueryData<Employee[]>(QUERY_KEYS.employees, (old) =>
+        Array.isArray(old) ? old.filter(e => e.id !== deletedId) : old
+      );
       invalidateQueries.employees();
-      await refetchEmployees();
       setUserToDelete(null);
     } catch (error: any) {
-      alert('Lỗi khi xóa tài khoản: ' + error.message);
+      console.error('Lỗi khi xóa tài khoản:', error.message);
     }
   };
 
   const handleSave = async () => {
-    if (!formData.employee_id || !formData.name) return alert("Vui lòng nhập đủ thông tin");
+    if (!formData.employee_id || !formData.name) return;
 
     try {
       const payload = {
@@ -107,18 +109,27 @@ export const EmployeeList: React.FC = () => {
       };
 
       if (isEditing && currentId) {
-        const { error } = await supabase.from('users').update(payload).eq('id', currentId);
+        const { data: updated, error } = await supabase.from('users').update(payload).eq('id', currentId).select().single();
         if (error) throw error;
+        if (updated) {
+          queryClient.setQueryData<Employee[]>(QUERY_KEYS.employees, (old) =>
+            Array.isArray(old) ? old.map(e => (e.id === currentId ? (updated as Employee) : e)) : old
+          );
+        }
       } else {
-        const { error } = await supabase.from('users').insert([payload]);
+        const { data: created, error } = await supabase.from('users').insert([payload]).select().single();
         if (error) throw error;
+        if (created) {
+          queryClient.setQueryData<Employee[]>(QUERY_KEYS.employees, (old) =>
+            Array.isArray(old) ? [...old, created as Employee] : [created as Employee]
+          );
+        }
       }
 
       invalidateQueries.employees();
-      await refetchEmployees();
       setIsModalOpen(false);
     } catch (error: any) {
-      alert('Lỗi cập nhật: ' + error.message);
+      console.error('Lỗi cập nhật:', error.message);
     }
   };
 

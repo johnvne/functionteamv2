@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
-import { QUERY_KEYS } from '../lib/queryClient';
+import { QUERY_KEYS, queryClient } from '../lib/queryClient';
 import { Tool, BorrowRequest, Employee, OvertimeRequest, DayConfig, DutyGroup, DutySchedule, SupplyRequest, AttendanceRecord } from '../../types';
-import { dutyService } from '../services/dutyService';
+import { dutyService, formatLocalDate } from '../services/dutyService';
 import { supplyService } from '../services/supplyService';
 import { attendanceService } from '../services/attendanceService';
 
@@ -21,26 +21,44 @@ export const useToolsQuery = () => {
   });
 };
 
+// Helper to transparently paginate past Supabase PostgREST's 1000-row per-request cap
+const PAGE_SIZE = 1000;
+const fetchPaginated = async <T,>(
+  buildQuery: (from: number, to: number) => PromiseLike<{ data: any[] | null; error: any }>
+): Promise<T[]> => {
+  const all: T[] = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await buildQuery(from, from + PAGE_SIZE - 1);
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    all.push(...(data as T[]));
+    if (data.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+  return all;
+};
+
 // 2. Requests Query (Borrowing requests)
 export const useRequestsQuery = (userId?: string, role?: string, activeTab: 'all' | 'personal' = 'all') => {
   return useQuery<BorrowRequest[]>({
     queryKey: QUERY_KEYS.requests(userId, activeTab),
     queryFn: async () => {
-      let query = supabase
-        .from('requests')
-        .select('*')
-        .order('borrow_date', { ascending: false })
-        .limit(2000);
+      return fetchPaginated<BorrowRequest>((from, to) => {
+        let query = supabase
+          .from('requests')
+          .select('*')
+          .order('borrow_date', { ascending: false })
+          .range(from, to);
 
-      if (role !== 'admin' || activeTab === 'personal') {
-        if (userId) query = query.eq('user_id', userId);
-      }
-
-      const { data, error } = await query;
-      if (error) throw error;
-      return (data || []) as BorrowRequest[];
+        if (role !== 'admin' || activeTab === 'personal') {
+          if (userId) query = query.eq('user_id', userId);
+        }
+        return query;
+      });
     },
     enabled: Boolean(userId),
+    placeholderData: (prev) => prev,
   });
 };
 
@@ -62,7 +80,7 @@ export const useDashboardDataQuery = () => {
     queryFn: async () => {
       const [toolsRes, requestsRes] = await Promise.all([
         supabase.from('tools').select('quantity, available, status'),
-        supabase.from('requests').select('status, borrow_date')
+        supabase.from('requests').select('status, borrow_date, quantity')
       ]);
 
       if (toolsRes.error) throw toolsRes.error;
@@ -76,7 +94,9 @@ export const useDashboardDataQuery = () => {
         (sum, tool) => sum + (tool.status === 'active' ? (tool.available || 0) : 0),
         0
       );
-      const borrowedTools = requests.filter(r => r.status === 'approved').length;
+      const borrowedTools = requests
+        .filter(r => r.status === 'approved')
+        .reduce((sum, r) => sum + (Number(r.quantity) || 1), 0);
       const pendingRequests = requests.filter(r => r.status === 'pending').length;
 
       const pieChartData = [
@@ -90,7 +110,7 @@ export const useDashboardDataQuery = () => {
         d.setDate(d.getDate() - (6 - i));
         return {
           dayName: d.toLocaleDateString('vi-VN', { weekday: 'short' }),
-          fullDate: d.toISOString().split('T')[0]
+          fullDate: formatLocalDate(d)
         };
       });
 
@@ -128,29 +148,30 @@ export const useEmployeesQuery = () => {
   });
 };
 
-// 5. History Query (Extended borrow requests with logs)
+// 5. History Query (Extended borrow requests with logs, paginated beyond 1000 rows)
 export const useHistoryQuery = (userId?: string, role?: string) => {
   return useQuery<any[]>({
     queryKey: QUERY_KEYS.history(userId, role),
     queryFn: async () => {
-      let query = supabase
-        .from('requests')
-        .select('*')
-        .order('borrow_date', { ascending: false });
+      return fetchPaginated<any>((from, to) => {
+        let query = supabase
+          .from('requests')
+          .select('*')
+          .order('borrow_date', { ascending: false })
+          .range(from, to);
 
-      if (role !== 'admin' && userId) {
-        query = query.eq('user_id', userId);
-      }
-
-      const { data, error } = await query;
-      if (error) throw error;
-      return data || [];
+        if (role !== 'admin' && userId) {
+          query = query.eq('user_id', userId);
+        }
+        return query;
+      });
     },
     enabled: Boolean(userId),
+    placeholderData: (prev) => prev,
   });
 };
 
-// 6. Overtime Requests Query (for month range)
+// 6. Overtime Requests Query (paginated beyond 1000 rows so busy 3-month windows never truncate)
 export const useOvertimeRequestsQuery = (year: number, month: number) => {
   return useQuery<OvertimeRequest[]>({
     queryKey: QUERY_KEYS.overtime(year, month),
@@ -160,37 +181,37 @@ export const useOvertimeRequestsQuery = (year: number, month: number) => {
       const nextMonth = month === 12 ? 1 : month + 1;
       const nextYear = month === 12 ? year + 1 : year;
 
+      const nextMonthLastDay = new Date(nextYear, nextMonth, 0).getDate();
       const filterStart = `${prevYear}-${String(prevMonth).padStart(2, '0')}-01`;
-      const filterEnd = `${nextYear}-${String(nextMonth).padStart(2, '0')}-31`;
+      const filterEnd = `${nextYear}-${String(nextMonth).padStart(2, '0')}-${String(nextMonthLastDay).padStart(2, '0')}`;
 
-      const { data, error } = await supabase
-        .from('ot_requests')
-        .select('*, users(employee_id, name)')
-        .gte('date', filterStart)
-        .lte('date', filterEnd)
-        .order('date', { ascending: false })
-        .limit(2000);
-
-      if (error) throw error;
-      return (data || []) as OvertimeRequest[];
+      return fetchPaginated<OvertimeRequest>((from, to) =>
+        supabase
+          .from('ot_requests')
+          .select('*, users(employee_id, name)')
+          .gte('date', filterStart)
+          .lte('date', filterEnd)
+          .order('date', { ascending: false })
+          .range(from, to)
+      );
     },
+    placeholderData: (prev) => prev,
   });
 };
 
-// 7. Day Configs Query
-export const useDayConfigsQuery = (year: number, month: number) => {
+// 7. Day Configs Query (Fetch full year once — ~40-60 tiny rows — so switching across all 12 months is instant!)
+export const useDayConfigsQuery = (year: number, _month?: number) => {
   return useQuery<Record<string, boolean>>({
-    queryKey: QUERY_KEYS.dayConfigs(year, month),
+    queryKey: QUERY_KEYS.dayConfigsYear(year),
     queryFn: async () => {
-      const daysInMonth = new Date(year, month, 0).getDate();
-      const startOfMonth = `${year}-${String(month).padStart(2, '0')}-01`;
-      const endOfMonth = `${year}-${String(month).padStart(2, '0')}-${daysInMonth}`;
+      const startOfYear = `${year}-01-01`;
+      const endOfYear = `${year}-12-31`;
 
       const { data, error } = await supabase
         .from('day_configs')
-        .select('*')
-        .gte('date', startOfMonth)
-        .lte('date', endOfMonth);
+        .select('date, is_working_day')
+        .gte('date', startOfYear)
+        .lte('date', endOfYear);
 
       if (error) throw error;
       const configMap: Record<string, boolean> = {};
@@ -201,6 +222,8 @@ export const useDayConfigsQuery = (year: number, month: number) => {
       }
       return configMap;
     },
+    staleTime: 1000 * 60 * 10,
+    placeholderData: (prev) => prev,
   });
 };
 
@@ -231,6 +254,7 @@ export const useSupplyRequestsQuery = (userId?: string, role?: string) => {
       return await supplyService.getRequests(userId, role);
     },
     enabled: Boolean(userId),
+    placeholderData: (prev) => prev,
   });
 };
 
@@ -241,10 +265,55 @@ export const useAttendanceRecordsQuery = () => {
     queryFn: async () => {
       return await attendanceService.getRecords();
     },
+    placeholderData: (prev) => prev,
   });
 };
 
-// 10. Badge Counts Query (Pending borrow, pending overtime, pending supplies, pending attendance)
+// 10. Badge Counts Query (Lightweight exact counts for all 4 tables instead of downloading entire tables)
+const isTransientNetworkError = (err: any): boolean => {
+  if (!err) return false;
+  const msg = String(err.message || '').toLowerCase();
+  return !err.code && (msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('abort'));
+};
+
+const fetchPendingCountSafe = async (
+  table: 'requests' | 'ot_requests' | 'supply_requests' | 'attendance_records',
+  userId: string,
+  isAdmin: boolean,
+  fallbackCount: number
+): Promise<number> => {
+  const runOnce = async () => {
+    let query = supabase
+      .from(table)
+      .select('id', { count: 'exact' })
+      .eq('status', 'pending')
+      .limit(1);
+    if (!isAdmin) query = query.eq('user_id', userId);
+    return query;
+  };
+
+  let res = await runOnce();
+  if (res.error && isTransientNetworkError(res.error)) {
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    res = await runOnce();
+  }
+
+  if (res.error) {
+    // Fallback to service only if table missing (legacy mode)
+    const code = String(res.error.code || '');
+    if (code === 'PGRST205' || code === '42P01') {
+      if (table === 'supply_requests') return supplyService.getPendingCount(userId, isAdmin ? 'admin' : 'user');
+      if (table === 'attendance_records') return attendanceService.getPendingCount(userId, isAdmin ? 'admin' : 'user');
+    }
+    if (!isTransientNetworkError(res.error)) {
+      console.warn(`[badgeCounts] Could not fetch ${table} pending count:`, res.error.message);
+    }
+    return fallbackCount;
+  }
+
+  return res.count ?? 0;
+};
+
 export const useBadgeCountsQuery = (userId?: string, role?: string) => {
   return useQuery<{
     pendingBorrowCount: number;
@@ -262,38 +331,41 @@ export const useBadgeCountsQuery = (userId?: string, role?: string) => {
           pendingAttendanceCount: 0,
         };
       }
+      const prev = queryClient.getQueryData<{
+        pendingBorrowCount: number;
+        pendingOTCount: number;
+        pendingSupplyCount: number;
+        pendingAttendanceCount: number;
+      }>(QUERY_KEYS.badgeCounts(userId, role)) || {
+        pendingBorrowCount: 0,
+        pendingOTCount: 0,
+        pendingSupplyCount: 0,
+        pendingAttendanceCount: 0,
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return prev;
+      }
+
       const isAdmin = role === 'admin';
 
-      let borrowQuery = supabase
-        .from('requests')
-        .select('*', { count: 'exact', head: true })
-        .eq('status', 'pending');
-      if (!isAdmin) borrowQuery = borrowQuery.eq('user_id', userId);
-
-      let otQuery = supabase
-        .from('ot_requests')
-        .select('*', { count: 'exact', head: true })
-        .eq('status', 'pending');
-      if (!isAdmin) otQuery = otQuery.eq('user_id', userId);
-
-      const [{ count: bCount, error: bErr }, { count: oCount, error: oErr }, sCount, aCount] = await Promise.all([
-        borrowQuery,
-        otQuery,
-        supplyService.getPendingCount(userId, role),
-        attendanceService.getPendingCount(userId, role),
+      const [bRes, oRes, sRes, aRes] = await Promise.allSettled([
+        fetchPendingCountSafe('requests', userId, isAdmin, prev.pendingBorrowCount),
+        fetchPendingCountSafe('ot_requests', userId, isAdmin, prev.pendingOTCount),
+        fetchPendingCountSafe('supply_requests', userId, isAdmin, prev.pendingSupplyCount),
+        fetchPendingCountSafe('attendance_records', userId, isAdmin, prev.pendingAttendanceCount),
       ]);
 
-      if (bErr) console.error('Error fetching borrow badge count:', bErr);
-      if (oErr) console.error('Error fetching OT badge count:', oErr);
-
       return {
-        pendingBorrowCount: bCount || 0,
-        pendingOTCount: oCount || 0,
-        pendingSupplyCount: sCount || 0,
-        pendingAttendanceCount: aCount || 0,
+        pendingBorrowCount: bRes.status === 'fulfilled' ? bRes.value : prev.pendingBorrowCount,
+        pendingOTCount: oRes.status === 'fulfilled' ? oRes.value : prev.pendingOTCount,
+        pendingSupplyCount: sRes.status === 'fulfilled' ? sRes.value : prev.pendingSupplyCount,
+        pendingAttendanceCount: aRes.status === 'fulfilled' ? aRes.value : prev.pendingAttendanceCount,
       };
     },
     enabled: Boolean(userId),
-    refetchInterval: 30000, // Background poll every 30s for notifications badge
+    refetchInterval: 60000, // Poll every 60s only while tab is active
+    refetchIntervalInBackground: false,
+    placeholderData: (previousData) => previousData,
   });
 };

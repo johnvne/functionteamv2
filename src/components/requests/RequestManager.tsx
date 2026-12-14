@@ -1,6 +1,6 @@
 
 import React, { useEffect, useState, useMemo, useContext } from 'react';
-import { supabase } from '../../lib/supabase';
+import { supabase, normalizeStorageUrl } from '../../lib/supabase';
 import { BorrowRequest, User } from '../../../types';
 import { Card } from '../ui/Card';
 import { 
@@ -12,62 +12,41 @@ import {
   AlertCircle, ArrowRight, Clock, ChevronDown
 } from 'lucide-react';
 import { ThemeContext } from '../../../App';
-import { useRequestsQuery } from '../../hooks/useSupabaseQueries';
-import { invalidateQueries } from '../../lib/queryClient';
+import { useRequestsQuery, useToolsQuery } from '../../hooks/useSupabaseQueries';
+import { queryClient, QUERY_KEYS, invalidateQueries } from '../../lib/queryClient';
+import { formatLocalDate } from '../../services/dutyService';
 
 interface RequestManagerProps { user: User; }
 
 const ITEMS_PER_PAGE = 10;
-const todayStr = new Date().toISOString().split('T')[0];
 
-// Module-level cache for tool images to prevent N+1 query problem and redundant fetching
-const toolImageCache: Record<string, string> = {};
-const pendingImagePromises: Record<string, Promise<string | null> | null> = {};
-
-const ToolTableImage = ({ toolId, toolName }: { toolId: string, toolName: string }) => {
-  const [imageUrl, setImageUrl] = useState<string | null>(toolImageCache[toolId] || null);
+const ToolTableImage = ({ imageSrc, toolName }: { imageSrc?: string | null; toolName: string }) => {
+  const [imgError, setImgError] = useState(false);
+  const resolvedUrl = useMemo(() => normalizeStorageUrl(imageSrc), [imageSrc]);
 
   useEffect(() => {
-    if (imageUrl) return;
+    setImgError(false);
+  }, [resolvedUrl]);
 
-    if (toolImageCache[toolId]) {
-      setImageUrl(toolImageCache[toolId]);
-      return;
-    }
-
-    // Reuse existing active fetch promise for the same toolId to prevent duplicate requests
-    if (pendingImagePromises[toolId]) {
-      pendingImagePromises[toolId]!.then(url => {
-        if (url) setImageUrl(url);
-      });
-      return;
-    }
-
-    const fetchToolImage = async () => {
-      try {
-        const { data } = await supabase.from('tools').select('image').eq('id', toolId).single();
-        if (data?.image) {
-          toolImageCache[toolId] = data.image;
-          setImageUrl(data.image);
-          return data.image;
-        }
-      } catch (err) {
-        console.error("Error fetching tool image for cache:", err);
-      }
-      return null;
-    };
-
-    const promise = fetchToolImage();
-    pendingImagePromises[toolId] = promise;
-    promise.finally(() => {
-      pendingImagePromises[toolId] = null;
-    });
-  }, [toolId, imageUrl]);
+  const canRenderImg =
+    Boolean(resolvedUrl) &&
+    !imgError &&
+    (resolvedUrl.startsWith('http://') ||
+      resolvedUrl.startsWith('https://') ||
+      resolvedUrl.startsWith('data:') ||
+      resolvedUrl.startsWith('/'));
 
   return (
     <div className="w-12 h-12 md:w-16 md:h-16 bg-white border-2 border-gray-100 rounded-2xl overflow-hidden flex items-center justify-center p-1.5 shadow-sm shrink-0 group-hover:scale-105 transition-transform">
-      {imageUrl ? (
-        <img src={imageUrl} alt={toolName} className="w-full h-full object-contain" />
+      {canRenderImg ? (
+        <img
+          src={resolvedUrl}
+          alt={toolName}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setImgError(true)}
+          className="w-full h-full object-contain"
+        />
       ) : (
         <Wrench className="w-5 h-5 text-gray-300" />
       )}
@@ -77,11 +56,14 @@ const ToolTableImage = ({ toolId, toolName }: { toolId: string, toolName: string
 
 export const RequestManager: React.FC<RequestManagerProps> = ({ user }) => {
   const { theme } = useContext(ThemeContext);
+  const todayStr = formatLocalDate(new Date());
   const [activeTab, setActiveTab] = useState<'all' | 'personal'>(user.role === 'admin' ? 'all' : 'personal');
-  const { data: requestsData, isLoading: requestsLoading, refetch: refetchRequests } = useRequestsQuery(user?.id, user?.role, activeTab);
+  const { data: requestsData, isLoading: requestsLoading } = useRequestsQuery(user?.id, user?.role, activeTab);
+  const { data: toolsData } = useToolsQuery();
   const requests = requestsData || [];
   const loading = requestsLoading && requests.length === 0;
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
   const [filterDate, setFilterDate] = useState(''); 
@@ -90,17 +72,19 @@ export const RequestManager: React.FC<RequestManagerProps> = ({ user }) => {
   const isTet = theme === 'tet';
   const isNoel = theme === 'noel';
 
-  const fetchRequests = async (_silent = false) => {
-    await refetchRequests();
+  const showToast = (text: string, type: 'success' | 'error' = 'success') => {
+    setToast({ text, type });
+    setTimeout(() => setToast(null), 2600);
   };
 
-  useEffect(() => {
-    const handleRefresh = () => {
-      refetchRequests();
-    };
-    window.addEventListener('refresh-counts', handleRefresh);
-    return () => window.removeEventListener('refresh-counts', handleRefresh);
-  }, [refetchRequests]);
+  // O(1) tool lookup map from shared cached tools query (eliminates N+1 image fetches)
+  const toolImageMap = useMemo(() => {
+    const map = new Map<string, string>();
+    (toolsData || []).forEach(t => {
+      if (t.image) map.set(t.id, t.image);
+    });
+    return map;
+  }, [toolsData]);
 
   const isSameDay = (d1: string, d2: string) => {
     if (!d1 || !d2) return false;
@@ -115,9 +99,10 @@ export const RequestManager: React.FC<RequestManagerProps> = ({ user }) => {
       returned: 3
     };
 
+    const searchLower = searchTerm.trim().toLowerCase();
     return requests.filter(req => {
-      const searchLower = searchTerm.toLowerCase();
-      const matchesSearch = 
+      const matchesSearch =
+        !searchLower ||
         req.user_name.toLowerCase().includes(searchLower) ||
         req.tool_name.toLowerCase().includes(searchLower) ||
         req.employee_id.toLowerCase().includes(searchLower);
@@ -144,31 +129,93 @@ export const RequestManager: React.FC<RequestManagerProps> = ({ user }) => {
   }, [searchTerm, filterStatus, filterDate, activeTab]);
 
   const handleAction = async (id: string, toolId: string, action: 'approve' | 'reject' | 'return' | 'cancel') => {
+    if (processingId) return;
     setProcessingId(id);
-    const oldRequests = [...requests];
+
+    const targetReq = requests.find(r => r.id === id);
+    const reqQty = Math.max(1, Number((targetReq as any)?.quantity) || 1);
+    const nowISO = new Date().toISOString();
 
     try {
+      let nextToolAvailable: number | null = null;
+      let patchReq: Partial<BorrowRequest> & Record<string, any> = {};
+
       if (action === 'approve') {
-        const { data: tool } = await supabase.from('tools').select('available').eq('id', toolId).single();
-        if ((tool?.available || 0) <= 0) throw new Error("Hết hàng trong kho");
-        await supabase.from('tools').update({ available: (tool?.available || 1) - 1 }).eq('id', toolId);
-        await supabase.from('requests').update({ status: 'approved' }).eq('id', id);
+        const { data: tool, error: toolErr } = await supabase
+          .from('tools')
+          .select('available, quantity')
+          .eq('id', toolId)
+          .single();
+        if (toolErr) throw toolErr;
+        if ((tool?.available || 0) < reqQty) throw new Error('Hết hàng trong kho');
+
+        nextToolAvailable = Math.max(0, (tool.available || 0) - reqQty);
+        patchReq = { status: 'approved', approved_by: user.name, approved_at: nowISO };
+
+        const [toolUpd, reqUpd] = await Promise.all([
+          supabase.from('tools').update({ available: nextToolAvailable }).eq('id', toolId),
+          supabase.from('requests').update(patchReq).eq('id', id)
+        ]);
+        if (toolUpd.error) throw toolUpd.error;
+        if (reqUpd.error) throw reqUpd.error;
       } else if (action === 'return') {
-        const { data: tool } = await supabase.from('tools').select('available').eq('id', toolId).single();
-        await supabase.from('tools').update({ available: (tool?.available || 0) + 1 }).eq('id', toolId);
-        // await supabase.from('requests').update({ status: 'returned', returned_at: new Date().toISOString() }).eq('id', id);
-        await supabase.from('requests').update({ status: 'returned', returned_at: new Date().toISOString() }).eq('id', id);
+        const { data: tool, error: toolErr } = await supabase
+          .from('tools')
+          .select('available, quantity')
+          .eq('id', toolId)
+          .single();
+        if (toolErr) throw toolErr;
+
+        const maxQty = Number(tool?.quantity) || ((tool?.available || 0) + reqQty);
+        nextToolAvailable = Math.min(maxQty, (tool?.available || 0) + reqQty);
+        patchReq = { status: 'returned', returned_by: user.name, returned_at: nowISO };
+
+        const [toolUpd, reqUpd] = await Promise.all([
+          supabase.from('tools').update({ available: nextToolAvailable }).eq('id', toolId),
+          supabase.from('requests').update(patchReq).eq('id', id)
+        ]);
+        if (toolUpd.error) throw toolUpd.error;
+        if (reqUpd.error) throw reqUpd.error;
       } else if (action === 'reject') {
-        await supabase.from('requests').update({ status: 'rejected' }).eq('id', id);
+        patchReq = { status: 'rejected', rejected_by: user.name, rejected_at: nowISO };
+        const { error } = await supabase.from('requests').update(patchReq).eq('id', id);
+        if (error) throw error;
       } else if (action === 'cancel') {
-        await supabase.from('requests').delete().eq('id', id);
+        const { error } = await supabase.from('requests').delete().eq('id', id);
+        if (error) throw error;
       }
+
+      // Immediately update React Query caches in memory for instant UI response (zero blocking refetch wait)
+      const updateRequestList = (list?: BorrowRequest[]) => {
+        if (!Array.isArray(list)) return list;
+        if (action === 'cancel') return list.filter(r => r.id !== id);
+        return list.map(r => (r.id === id ? { ...r, ...patchReq } : r));
+      };
+
+      queryClient.setQueriesData({ queryKey: QUERY_KEYS.requestsAll }, updateRequestList);
+      queryClient.setQueriesData({ queryKey: QUERY_KEYS.historyAll }, updateRequestList);
+
+      if (nextToolAvailable !== null) {
+        queryClient.setQueryData(QUERY_KEYS.tools, (old: any) =>
+          Array.isArray(old)
+            ? old.map(t => (t.id === toolId ? { ...t, available: nextToolAvailable } : t))
+            : old
+        );
+      }
+
+      // Background sync for badges, dashboard, and server reconciliation (non-blocking)
       invalidateQueries.requests();
-      invalidateQueries.tools();
       window.dispatchEvent(new CustomEvent('refresh-counts'));
-      await refetchRequests();
+
+      const toastLabels = {
+        approve: 'Đã duyệt yêu cầu mượn.',
+        return: 'Đã thu hồi thiết bị về kho.',
+        reject: 'Đã từ chối yêu cầu.',
+        cancel: 'Đã hủy yêu cầu mượn.',
+      };
+      showToast(toastLabels[action]);
     } catch (e: any) {
-      alert(e.message);
+      showToast(e?.message || 'Thao tác thất bại, vui lòng thử lại.', 'error');
     } finally {
       setProcessingId(null);
     }
@@ -191,6 +238,16 @@ export const RequestManager: React.FC<RequestManagerProps> = ({ user }) => {
 
   return (
     <div className="space-y-6 animate-fade-in max-w-7xl mx-auto pb-24 px-2 md:px-0">
+      {toast && (
+        <div
+          className={`fixed bottom-6 right-6 z-[110] px-5 py-3.5 rounded-2xl shadow-2xl text-white text-xs font-black uppercase tracking-wider flex items-center gap-2.5 animate-fade-in-up border border-white/20 ${
+            toast.type === 'error' ? 'bg-rose-600' : 'bg-emerald-600'
+          }`}
+        >
+          {toast.type === 'error' ? <AlertCircle className="w-4 h-4" /> : <Check className="w-4 h-4" />}
+          <span>{toast.text}</span>
+        </div>
+      )}
       {/* HEADER SECTION */}
       <div className={`flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 bg-white p-5 md:p-8 rounded-[2rem] md:rounded-[2.5rem] shadow-sm border ${isNoel ? 'border-sky-200/80' : 'border-gray-100'}`}>
         <div className="flex items-center gap-4">
@@ -319,7 +376,7 @@ export const RequestManager: React.FC<RequestManagerProps> = ({ user }) => {
 
                 {/* Grid Item: Tool Info */}
                 <div className="lg:col-span-3 flex items-center gap-5 mb-6 lg:mb-0">
-                  <ToolTableImage toolId={req.tool_id} toolName={req.tool_name} />
+                  <ToolTableImage imageSrc={toolImageMap.get(req.tool_id)} toolName={req.tool_name} />
                   <div>
                     <p className="lg:hidden text-[10px] font-black text-gray-400 uppercase mb-1">Thiết bị mượn:</p>
                     <p className={`font-black text-sm md:text-lg uppercase tracking-tighter text-gray-800 leading-tight italic transition-colors ${isTet ? 'group-hover:text-red-700' : 'group-hover:text-indigo-700'}`}>{req.tool_name}</p>

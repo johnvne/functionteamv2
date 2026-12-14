@@ -116,7 +116,7 @@ const MainLayout: React.FC<{ children: React.ReactNode; user: User; onLogout: ()
   const [aiLoading, setAiLoading] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   
-  const { data: badgeData, refetch: refetchBadgeCounts } = useBadgeCountsQuery(user?.id, user?.role);
+  const { data: badgeData } = useBadgeCountsQuery(user?.id, user?.role);
   const pendingBorrowCount = badgeData?.pendingBorrowCount || 0;
   const pendingOTCount = badgeData?.pendingOTCount || 0;
   const pendingSupplyCount = badgeData?.pendingSupplyCount || 0;
@@ -129,16 +129,6 @@ const MainLayout: React.FC<{ children: React.ReactNode; user: User; onLogout: ()
     setIsSidebarOpen(false);
     document.body.className = `${festiveClass}`;
   }, [location, festiveClass]);
-
-  useEffect(() => {
-    const handleRefresh = () => {
-      refetchBadgeCounts();
-    };
-    window.addEventListener('refresh-counts', handleRefresh);
-    return () => {
-      window.removeEventListener('refresh-counts', handleRefresh);
-    };
-  }, [refetchBadgeCounts]);
 
   const handleAiAsk = async (e: React.FormEvent) => {
     e.preventDefault();

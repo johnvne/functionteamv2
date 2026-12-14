@@ -1,6 +1,6 @@
 
 import React, { useEffect, useState, useMemo, useContext } from 'react';
-import { supabase } from '../../lib/supabase';
+import { supabase, normalizeStorageUrl } from '../../lib/supabase';
 import { Tool, User } from '../../../types';
 import { Card } from '../ui/Card';
 import { 
@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { ThemeContext } from '../../../App';
 import { useToolsQuery } from '../../hooks/useSupabaseQueries';
-import { invalidateQueries } from '../../lib/queryClient';
+import { queryClient, QUERY_KEYS, invalidateQueries } from '../../lib/queryClient';
 
 interface ToolInventoryProps {
   user: User;
@@ -30,11 +30,17 @@ const ToolThumbnail = ({ src, alt, mode = 'grid' }: { src?: string | null, alt: 
   const { theme } = useContext(ThemeContext);
   const isTet = theme === 'tet';
   const isNoel = theme === 'noel';
-  
+
+  const resolvedSrc = useMemo(() => normalizeStorageUrl(src), [src]);
+
+  useEffect(() => {
+    setError(false);
+  }, [resolvedSrc]);
+
   const isValidUrl = useMemo(() => {
-    if (!src || typeof src !== 'string' || src.trim().length === 0) return false;
-    return src.startsWith('http') || src.startsWith('data:');
-  }, [src]);
+    if (!resolvedSrc) return false;
+    return resolvedSrc.startsWith('http://') || resolvedSrc.startsWith('https://') || resolvedSrc.startsWith('data:') || resolvedSrc.startsWith('/');
+  }, [resolvedSrc]);
 
   if (error || !isValidUrl) {
     return (
@@ -52,8 +58,10 @@ const ToolThumbnail = ({ src, alt, mode = 'grid' }: { src?: string | null, alt: 
   return (
     <div className="relative w-full h-full flex items-center justify-center bg-white rounded-xl overflow-hidden">
       <img
-        src={src || ''}
+        src={resolvedSrc}
         alt={alt}
+        loading="lazy"
+        referrerPolicy="no-referrer"
         onError={() => setError(true)}
         className={`max-w-full max-h-full object-contain ${mode === 'grid' ? 'p-4 group-hover:scale-110 transition-transform duration-500' : 'p-1'}`}
       />
@@ -92,18 +100,6 @@ export const ToolInventory: React.FC<ToolInventoryProps> = ({ user }) => {
 
   const isTet = theme === 'tet';
   const isNoel = theme === 'noel';
-
-  useEffect(() => {
-    const handleRefresh = () => {
-      refetchTools();
-    };
-    window.addEventListener('refresh-counts', handleRefresh);
-    return () => window.removeEventListener('refresh-counts', handleRefresh);
-  }, [refetchTools]);
-
-  const fetchTools = async () => {
-    await refetchTools();
-  };
 
   const uniqueCategories = useMemo(() => {
     const cats = Array.from(new Set(tools.map(t => t.category).filter(Boolean)));
@@ -171,40 +167,58 @@ export const ToolInventory: React.FC<ToolInventoryProps> = ({ user }) => {
 
   const handleBulkBorrow = async () => {
     const selectedToolIds = Object.keys(selectedQuantities);
-    if (selectedToolIds.length === 0) return;
+    if (selectedToolIds.length === 0 || isBorrowing) return;
     setIsBorrowing(true);
     try {
       const borrowDate = new Date().toISOString();
-      
+      const allRequestsToInsert: any[] = [];
+
       for (const toolId of selectedToolIds) {
         const tool = tools.find(t => t.id === toolId);
         const qty = selectedQuantities[toolId];
         if (!tool || tool.available < qty) continue;
 
-        // Tạo yêu cầu mượn
-        const requestsToInsert = Array.from({ length: qty }).map(() => ({
-          user_id: user.id,
-          user_name: user.name,
-          employee_id: user.employeeCode,
-          tool_id: tool.id,
-          tool_name: tool.name,
-          borrow_date: borrowDate,
-          status: 'pending'
-        }));
-
-        const { error } = await supabase.from('requests').insert(requestsToInsert);
-        if (error) throw error;
+        for (let i = 0; i < qty; i++) {
+          allRequestsToInsert.push({
+            user_id: user.id,
+            user_name: user.name,
+            employee_id: user.employeeCode,
+            tool_id: tool.id,
+            tool_name: tool.name,
+            borrow_date: borrowDate,
+            status: 'pending'
+          });
+        }
       }
-      
-      setMessage(`Gửi thành công ${totalSelectedCount} yêu cầu mượn đồ!`);
+
+      if (allRequestsToInsert.length === 0) {
+        setMessage('Thiết bị đã chọn hiện không đủ số lượng khả dụng.');
+        setTimeout(() => setMessage(null), 2600);
+        return;
+      }
+
+      // Single batch insert instead of N sequential requests
+      const { data: insertedRows, error } = await supabase
+        .from('requests')
+        .insert(allRequestsToInsert)
+        .select();
+      if (error) throw error;
+
+      // Immediately patch requests cache so switching to RequestManager shows new rows right away
+      if (Array.isArray(insertedRows) && insertedRows.length > 0) {
+        queryClient.setQueriesData({ queryKey: QUERY_KEYS.requestsAll }, (old: any) =>
+          Array.isArray(old) ? [...insertedRows, ...old] : old
+        );
+      }
+
+      setMessage(`Gửi thành công ${allRequestsToInsert.length} yêu cầu mượn đồ!`);
       setSelectedQuantities({});
-      window.dispatchEvent(new CustomEvent('refresh-counts'));
       invalidateQueries.requests();
-      invalidateQueries.tools();
-      setTimeout(() => setMessage(null), 3000);
-      await refetchTools();
+      window.dispatchEvent(new CustomEvent('refresh-counts'));
+      setTimeout(() => setMessage(null), 2600);
     } catch (error: any) {
-      alert("Lỗi: " + error.message);
+      setMessage('Lỗi: ' + (error?.message || 'Không thể gửi yêu cầu.'));
+      setTimeout(() => setMessage(null), 3200);
     } finally {
       setIsBorrowing(false);
     }
@@ -227,37 +241,64 @@ export const ToolInventory: React.FC<ToolInventoryProps> = ({ user }) => {
   };
 
   const handleSaveTool = async () => {
-    if (!formData.name) return alert('Vui lòng nhập tên công cụ');
+    if (!formData.name.trim()) {
+      setMessage('Vui lòng nhập tên công cụ');
+      setTimeout(() => setMessage(null), 2500);
+      return;
+    }
     try {
       if (isEditing && currentToolId) {
-        const { error } = await supabase.from('tools').update(formData).eq('id', currentToolId);
+        const { data: updated, error } = await supabase
+          .from('tools')
+          .update(formData)
+          .eq('id', currentToolId)
+          .select()
+          .single();
         if (error) throw error;
+        if (updated) {
+          queryClient.setQueryData<Tool[]>(QUERY_KEYS.tools, (old) =>
+            Array.isArray(old) ? old.map(t => (t.id === currentToolId ? (updated as Tool) : t)) : old
+          );
+        }
       } else {
-        const { error } = await supabase.from('tools').insert([formData]);
+        const { data: created, error } = await supabase
+          .from('tools')
+          .insert([formData])
+          .select()
+          .single();
         if (error) throw error;
+        if (created) {
+          queryClient.setQueryData<Tool[]>(QUERY_KEYS.tools, (old) =>
+            Array.isArray(old) ? [created as Tool, ...old] : [created as Tool]
+          );
+        }
       }
       invalidateQueries.tools();
-      await refetchTools(); 
       setIsModalOpen(false);
       setMessage(isEditing ? 'Đã cập nhật thông tin' : 'Đã thêm thiết bị mới');
-      setTimeout(() => setMessage(null), 3000);
+      setTimeout(() => setMessage(null), 2600);
     } catch (error: any) { 
-      alert('Lỗi: ' + error.message); 
+      setMessage('Lỗi: ' + (error?.message || 'Không thể lưu thiết bị.'));
+      setTimeout(() => setMessage(null), 3200);
     }
   };
 
   const handleDeleteTool = async () => {
     if (!toolToDelete) return;
+    const deletedId = toolToDelete.id;
     try {
-      const { error } = await supabase.from('tools').delete().eq('id', toolToDelete.id);
+      const { error } = await supabase.from('tools').delete().eq('id', deletedId);
       if (error) throw error;
+      queryClient.setQueryData<Tool[]>(QUERY_KEYS.tools, (old) =>
+        Array.isArray(old) ? old.filter(t => t.id !== deletedId) : old
+      );
       invalidateQueries.tools();
-      await refetchTools();
       setToolToDelete(null);
-      setMessage("Đã xóa thiết bị thành công");
-      setTimeout(() => setMessage(null), 3000);
+      setMessage('Đã xóa thiết bị thành công');
+      setTimeout(() => setMessage(null), 2600);
     } catch (err: any) {
-      alert("Lỗi khi xóa: " + err.message);
+      setMessage('Lỗi khi xóa: ' + (err?.message || 'Không rõ nguyên nhân'));
+      setTimeout(() => setMessage(null), 3200);
     }
   };
 

@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { DutyGroup, DutySchedule, Employee } from '../../../types';
-import { dutyService } from '../../services/dutyService';
-import { invalidateQueries } from '../../lib/queryClient';
+import { dutyService, formatLocalDate, sortDutyGroups } from '../../services/dutyService';
+import { queryClient, QUERY_KEYS, invalidateQueries } from '../../lib/queryClient';
 import { 
   Users, Calendar, Sparkles, X, Plus, Trash2, Check, 
   RefreshCw, Shuffle, Save, Info, AlertTriangle, ArrowRight, CornerDownRight,
@@ -24,7 +24,9 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
   dayConfigs,
   onScheduleUpdated 
 }) => {
-  const triggerScheduleUpdated = () => {
+  const triggerScheduleUpdated = (nextGroups?: DutyGroup[], nextSchedule?: DutySchedule[]) => {
+    if (nextGroups) queryClient.setQueryData(QUERY_KEYS.dutyGroups, nextGroups);
+    if (nextSchedule) queryClient.setQueryData(QUERY_KEYS.dutySchedule, nextSchedule);
     invalidateQueries.duty();
     onScheduleUpdated();
   };
@@ -34,6 +36,7 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
   const [schedule, setSchedule] = useState<DutySchedule[]>([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState<DutyGroup | null>(null);
 
   // Google Sheets import states
   const [sheetUrl, setSheetUrl] = useState('https://docs.google.com/spreadsheets/d/1mXZjv6d1QwTsc_3Zi3wDzJnZCS_YuCKU/edit?gid=798278847#gid=798278847');
@@ -54,16 +57,17 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [memberSearchTerm, setMemberSearchTerm] = useState('');
 
-  // Auto-schedule state
-  const todayStr = new Date().toISOString().split('T')[0];
+  // Auto-schedule state (pure local dates)
+  const todayStr = formatLocalDate(new Date());
   const [startDate, setStartDate] = useState(todayStr);
   const [endDate, setEndDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() + 30);
-    return d.toISOString().split('T')[0];
+    return formatLocalDate(d);
   });
   const [autoRotateGroupIds, setAutoRotateGroupIds] = useState<string[]>([]);
-  const [workingDaysOnly, setWorkingDaysOnly] = useState(true);
+  const [startGroupId, setStartGroupId] = useState<string>('');
+  const [workingDaysOnly, setWorkingDaysOnly] = useState(false);
 
   // Manual assignment state
   const [manualDate, setManualDate] = useState(todayStr);
@@ -116,25 +120,29 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
     setMemberSearchTerm('');
   };
 
-  const handleDeleteGroup = async (groupId: string, groupName: string) => {
-    if (window.confirm(`Bạn có chắc chắn muốn xóa nhóm "${groupName}" không?`)) {
-      const remainingGroups = groups.filter(g => g.id !== groupId);
-      setLoading(true);
-      const success = await dutyService.deleteGroup(groupId, remainingGroups);
-      setLoading(false);
-      if (success) {
-        setGroups(remainingGroups);
-        showToast(`Đã xóa nhóm "${groupName}" thành công.`);
-        triggerScheduleUpdated();
-      } else {
-        alert('Lỗi khi xóa nhóm trực nhật.');
-      }
+  const handleDeleteGroup = async (group: DutyGroup) => {
+    if (confirmDeleteGroup?.id !== group.id) {
+      setConfirmDeleteGroup(group);
+      return;
+    }
+    const remainingGroups = groups.filter(g => g.id !== group.id);
+    setLoading(true);
+    const success = await dutyService.deleteGroup(group.id, remainingGroups);
+    setLoading(false);
+    setConfirmDeleteGroup(null);
+    if (success) {
+      setGroups(remainingGroups);
+      setAutoRotateGroupIds(prev => prev.filter(id => id !== group.id));
+      showToast(`Đã xóa nhóm "${group.name}" thành công.`);
+      triggerScheduleUpdated(remainingGroups, undefined);
+    } else {
+      showToast('Lỗi khi xóa nhóm trực nhật.');
     }
   };
 
   const handleSaveGroup = async () => {
     if (!groupFormName.trim()) {
-      alert('Vui lòng nhập tên nhóm');
+      showToast('Vui lòng nhập tên nhóm');
       return;
     }
 
@@ -144,21 +152,23 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
     if (isNew) {
       const newGroup: DutyGroup = {
         id: editingGroupId || `group-${Date.now()}`,
-        name: groupFormName.trim(),
+        name: groupFormName.replace(/\s+/g, ' ').trim(),
         member_ids: selectedMemberIds
       };
-      updatedGroups = [...groups, newGroup];
+      updatedGroups = sortDutyGroups([...groups, newGroup]);
     } else {
-      updatedGroups = groups.map(g => {
-        if (g.id === editingGroupId) {
-          return {
-            ...g,
-            name: groupFormName.trim(),
-            member_ids: selectedMemberIds
-          };
-        }
-        return g;
-      });
+      updatedGroups = sortDutyGroups(
+        groups.map(g => {
+          if (g.id === editingGroupId) {
+            return {
+              ...g,
+              name: groupFormName.replace(/\s+/g, ' ').trim(),
+              member_ids: selectedMemberIds
+            };
+          }
+          return g;
+        })
+      );
     }
 
     setLoading(true);
@@ -167,11 +177,12 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
     
     if (success) {
       setGroups(updatedGroups);
+      setAutoRotateGroupIds(updatedGroups.map(g => g.id));
       setEditingGroupId(null);
       showToast('Đã lưu thông tin nhóm trực nhật.');
-      triggerScheduleUpdated();
+      triggerScheduleUpdated(updatedGroups, undefined);
     } else {
-      alert('Lỗi lưu thông tin nhóm trực nhật.');
+      showToast('Lỗi lưu thông tin nhóm trực nhật.');
     }
   };
 
@@ -185,14 +196,54 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
     });
   };
 
+  const applyRangePreset = (preset: 'thisMonth' | 'nextMonth' | 'year2027') => {
+    const now = new Date();
+    if (preset === 'thisMonth') {
+      const s = new Date(now.getFullYear(), now.getMonth(), 1);
+      const e = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      setStartDate(formatLocalDate(s));
+      setEndDate(formatLocalDate(e));
+    } else if (preset === 'nextMonth') {
+      const s = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+      const e = new Date(now.getFullYear(), now.getMonth() + 2, 0);
+      setStartDate(formatLocalDate(s));
+      setEndDate(formatLocalDate(e));
+    } else {
+      setStartDate('2027-01-01');
+      setEndDate('2027-12-31');
+    }
+  };
+
   const handleAutoGenerate = async () => {
     if (autoRotateGroupIds.length === 0) {
-      alert('Vui lòng chọn ít nhất một nhóm để xoay ca.');
+      showToast('Vui lòng chọn ít nhất một nhóm để xoay ca.');
       return;
     }
     if (startDate > endDate) {
-      alert('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
+      showToast('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
       return;
+    }
+
+    // Preserve numerical group order for rotation
+    const orderedIds = groups
+      .filter(g => autoRotateGroupIds.includes(g.id))
+      .map(g => g.id);
+
+    let startIdx = 0;
+    if (startGroupId) {
+      const foundIdx = orderedIds.indexOf(startGroupId);
+      if (foundIdx >= 0) startIdx = foundIdx;
+    } else {
+      // Auto-continue smoothly from the last scheduled day before startDate
+      const prevItems = schedule
+        .filter(s => s.date < startDate && s.group_id)
+        .sort((a, b) => b.date.localeCompare(a.date));
+      if (prevItems.length > 0) {
+        const lastIdx = orderedIds.indexOf(prevItems[0].group_id);
+        if (lastIdx >= 0) {
+          startIdx = (lastIdx + 1) % orderedIds.length;
+        }
+      }
     }
 
     setLoading(true);
@@ -200,19 +251,19 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
       const mergedSched = await dutyService.autoGenerateSchedule(
         startDate,
         endDate,
-        autoRotateGroupIds,
+        orderedIds,
         workingDaysOnly,
-        dayConfigs
+        dayConfigs,
+        startIdx
       );
-      // Save start date of rotation to recognize it on the calendar
       localStorage.setItem('v1_duty_rotation_start_date', startDate);
       
       setSchedule(mergedSched);
-      showToast(`Đã tự động xoay ca trực nhật cho ${autoRotateGroupIds.length} nhóm!`);
-      triggerScheduleUpdated();
+      showToast(`Đã xoay ca trực nhật thành công cho ${orderedIds.length} nhóm (${startDate.split('-').reverse().join('/')} → ${endDate.split('-').reverse().join('/')})!`);
+      triggerScheduleUpdated(undefined, mergedSched);
     } catch (e) {
       console.error(e);
-      alert('Lỗi khi tự động xoay ca.');
+      showToast('Lỗi khi tự động xoay ca.');
     } finally {
       setLoading(false);
     }
@@ -227,13 +278,12 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
       };
       const success = await dutyService.saveScheduleItem(item);
       if (success) {
-        // reload schedule
         const sData = await dutyService.getSchedule();
         setSchedule(sData);
-        showToast(`Đã cập nhật lịch trực trực nhật ngày ${manualDate.split('-').reverse().join('/')}`);
-        triggerScheduleUpdated();
+        showToast(`Đã cập nhật lịch trực nhật ngày ${manualDate.split('-').reverse().join('/')}`);
+        triggerScheduleUpdated(undefined, sData);
       } else {
-        alert('Lỗi lưu lịch trực nhật.');
+        showToast('Lỗi lưu lịch trực nhật.');
       }
     } catch (e) {
       console.error(e);
@@ -628,14 +678,21 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
 
                         <div className="mt-4 pt-2.5 border-t border-slate-50 flex justify-between items-center shrink-0">
                           <button
-                            onClick={() => handleDeleteGroup(group.id, group.name)}
-                            className="text-[9px] font-black uppercase tracking-wider text-rose-500 hover:text-white hover:bg-rose-500 border border-rose-500/10 hover:border-rose-500 px-2.5 py-1.5 rounded-lg transition-all shadow-sm active:scale-95 flex items-center gap-1"
+                            onClick={() => handleDeleteGroup(group)}
+                            className={`text-[9px] font-black uppercase tracking-wider px-2.5 py-1.5 rounded-lg transition-all shadow-sm active:scale-95 flex items-center gap-1 ${
+                              confirmDeleteGroup?.id === group.id
+                                ? 'bg-rose-600 text-white border border-rose-600'
+                                : 'text-rose-500 hover:text-white hover:bg-rose-500 border border-rose-500/10 hover:border-rose-500'
+                            }`}
                           >
                             <Trash2 className="w-3 h-3" />
-                            Xóa
+                            {confirmDeleteGroup?.id === group.id ? 'Xác nhận xóa' : 'Xóa'}
                           </button>
                           <button
-                            onClick={() => handleEditGroupClick(group)}
+                            onClick={() => {
+                              setConfirmDeleteGroup(null);
+                              handleEditGroupClick(group);
+                            }}
                             className="text-[9px] font-black uppercase tracking-wider text-amber-600 hover:text-white hover:bg-amber-500 border border-amber-500/25 hover:border-amber-500 px-3 py-1.5 rounded-lg transition-all shadow-sm active:scale-95"
                           >
                             Cài đặt TV
@@ -778,6 +835,31 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest mr-1">Chọn nhanh:</span>
+                    <button
+                      type="button"
+                      onClick={() => applyRangePreset('thisMonth')}
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-700 hover:text-amber-800 text-[10px] font-bold transition-colors"
+                    >
+                      Tháng này
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyRangePreset('nextMonth')}
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-700 hover:text-amber-800 text-[10px] font-bold transition-colors"
+                    >
+                      Tháng sau
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyRangePreset('year2027')}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold transition-colors border border-indigo-200"
+                    >
+                      Cả năm 2027
+                    </button>
+                  </div>
+
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">Ngày bắt đầu</label>
@@ -799,6 +881,22 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
                     </div>
                   </div>
 
+                  <div>
+                    <label className="block text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">Bắt đầu xoay từ nhóm</label>
+                    <select
+                      value={startGroupId}
+                      onChange={(e) => setStartGroupId(e.target.value)}
+                      className="w-full px-4 py-3 bg-slate-50 border-none rounded-xl text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-amber-500/20 cursor-pointer"
+                    >
+                      <option value="">Tự động nối tiếp lịch trước đó</option>
+                      {groups
+                        .filter(g => autoRotateGroupIds.includes(g.id))
+                        .map(g => (
+                          <option key={g.id} value={g.id}>{g.name}</option>
+                        ))}
+                    </select>
+                  </div>
+
                   <div className="flex items-center gap-3 p-4 rounded-xl bg-slate-50">
                     <input
                       type="checkbox"
@@ -808,7 +906,7 @@ export const DutyManager: React.FC<DutyManagerProps> = ({
                       className="w-4 h-4 text-amber-500 focus:ring-amber-500 border-slate-300 rounded cursor-pointer"
                     />
                     <label htmlFor="workingOnly" className="text-xs font-extrabold text-slate-700 cursor-pointer select-none">
-                      Chỉ xếp lịch trực vào NGÀY ĐI LÀM (Trừ ngày nghỉ lễ/T7 CN)
+                      Chỉ xếp vào NGÀY ĐI LÀM (Bỏ tích để xoay liên tục tất cả các ngày T2–CN giống bảng 3D5S chuẩn)
                     </label>
                   </div>
 
